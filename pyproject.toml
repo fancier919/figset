@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "figset"
+version = "0.1.0"
+description = "figset: Streamlined PySide6 and matplotlib studio for styling Excel chart JSONs and exporting clean SVGs."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.6",
+    "matplotlib>=3.8",
+]
+
+[project.scripts]
+figset = "figset.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+figset = ["assets/*.svg"]

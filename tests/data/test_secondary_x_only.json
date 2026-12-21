@@ -1,0 +1,334 @@
+﻿{
+    "ChartStyle":  240,
+    "Title":  "Synthetic: secondary X only",
+    "ChartSize":  {
+                      "ChartObject":  {
+                                          "Width":  360.0,
+                                          "Height":  216.0
+                                      },
+                      "PlotArea":  {
+                                       "Width":  338.0,
+                                       "Height":  173.09
+                                   }
+                  },
+    "UnifiedChartType":  "xlXYScatterSmooth",
+    "Axes":  {
+                 "x_primary":  {
+                                   "MinimumScale":  0.0,
+                                   "MinimumScaleIsAuto":  true,
+                                   "MaximumScale":  16.0,
+                                   "MaximumScaleIsAuto":  true,
+                                   "MajorUnit":  2.0,
+                                   "MajorUnitIsAuto":  true,
+                                   "MinorUnit":  0.4,
+                                   "MinorUnitIsAuto":  true,
+                                   "CrossesAt":  0.0,
+                                   "Crosses":  "xlAxisCrossesAutomatic",
+                                   "HasDisplayUnitLabel":  false,
+                                   "DisplayUnitCustom":  1.0,
+                                   "DisplayUnit":  "xlNone",
+                                   "HasMajorGridlines":  true,
+                                   "MajorGridlines":  {
+                                                          "Format":  {
+                                                                         "Line":  {
+                                                                                      "ForeColor":  {
+                                                                                                        "RGB":  14277081
+                                                                                                    },
+                                                                                      "Weight":  0.75,
+                                                                                      "Visible":  "msoTrue"
+                                                                                  }
+                                                                     }
+                                                      },
+                                   "HasMinorGridlines":  false,
+                                   "MinorGridlines":  {
+                                                          "Format":  {
+                                                                         "Line":  {
+                                                                                      "ForeColor":  {
+                                                                                                        "RGB":  15921906
+                                                                                                    },
+                                                                                      "Weight":  0.75,
+                                                                                      "Visible":  "msoTrue"
+                                                                                  }
+                                                                     }
+                                                      },
+                                   "MajorTickMark":  -4142,
+                                   "MinorTickMark":  -4142,
+                                   "HasTitle":  false,
+                                   "Format":  {
+                                                  "Line":  {
+                                                               "Visible":  "msoTrue",
+                                                               "ForeColor":  {
+                                                                                 "RGB":  12566463
+                                                                             },
+                                                               "DashStyle":  "msoLineSolid",
+                                                               "Weight":  0.75
+                                                           }
+                                              },
+                                   "Border":  {
+                                                  "Weight":  1,
+                                                  "LineStyle":  1
+                                              },
+                                   "TickLabels":  {
+                                                      "Font":  {
+                                                                   "Name":  "BIZ UDゴシック",
+                                                                   "Size":  9.0
+                                                               }
+                                                  }
+                               },
+                 "y_primary":  {
+                                   "MinimumScale":  0.0,
+                                   "MinimumScaleIsAuto":  true,
+                                   "MaximumScale":  16.0,
+                                   "MaximumScaleIsAuto":  true,
+                                   "MajorUnit":  2.0,
+                                   "MajorUnitIsAuto":  true,
+                                   "MinorUnit":  0.4,
+                                   "MinorUnitIsAuto":  true,
+                                   "CrossesAt":  0.0,
+                                   "Crosses":  "xlAxisCrossesAutomatic",
+                                   "HasDisplayUnitLabel":  false,
+                                   "DisplayUnitCustom":  1.0,
+                                   "DisplayUnit":  "xlNone",
+                                   "HasMajorGridlines":  true,
+                                   "MajorGridlines":  {
+                                                          "Format":  {
+                                                                         "Line":  {
+                                                                                      "ForeColor":  {
+                                                                                                        "RGB":  14277081
+                                                                                                    },
+                                                                                      "Weight":  0.75,
+                                                                                      "Visible":  "msoTrue"
+                                                                                  }
+                                                                     }
+                                                      },
+                                   "HasMinorGridlines":  false,
+                                   "MinorGridlines":  {
+                                                          "Format":  {
+                                                                         "Line":  {
+                                                                                      "ForeColor":  {
+                                                                                                        "RGB":  15921906
+                                                                                                    },
+                                                                                      "Weight":  0.75,
+                                                                                      "Visible":  "msoTrue"
+                                                                                  }
+                                                                     }
+                                                      },
+                                   "MajorTickMark":  -4142,
+                                   "MinorTickMark":  -4142,
+                                   "HasTitle":  false,
+                                   "Format":  {
+                                                  "Line":  {
+                                                               "Visible":  "msoTrue",
+                                                               "ForeColor":  {
+                                                                                 "RGB":  12566463
+                                                                             },
+                                                               "DashStyle":  "msoLineSolid",
+                                                               "Weight":  0.75
+                                                           }
+                                              },
+                                   "Border":  {
+                                                  "Weight":  1,
+                                                  "LineStyle":  1
+                                              },
+                                   "TickLabels":  {
+                                                      "Font":  {
+                                                                   "Name":  "BIZ UDゴシック",
+                                                                   "Size":  9.0
+                                                               }
+                                                  }
+                               },
+                 "x_secondary":  {
+                                     "MinimumScale":  0.0,
+                                     "MinimumScaleIsAuto":  true,
+                                     "MaximumScale":  16.0,
+                                     "MaximumScaleIsAuto":  true,
+                                     "MajorUnit":  2.0,
+                                     "MajorUnitIsAuto":  true,
+                                     "MinorUnit":  0.4,
+                                     "MinorUnitIsAuto":  true,
+                                     "HasDisplayUnitLabel":  false,
+                                     "DisplayUnitCustom":  1.0,
+                                     "DisplayUnit":  "xlNone",
+                                     "HasMajorGridlines":  false,
+                                     "MajorGridlines":  {
+                                                            "Format":  {
+                                                                           "Line":  {
+                                                                                        "ForeColor":  {
+                                                                                                          "RGB":  14277081
+                                                                                                      },
+                                                                                        "Weight":  0.75,
+                                                                                        "Visible":  "msoTrue"
+                                                                                    }
+                                                                       }
+                                                        },
+                                     "HasMinorGridlines":  false,
+                                     "MinorGridlines":  {
+                                                            "Format":  {
+                                                                           "Line":  {
+                                                                                        "ForeColor":  {
+                                                                                                          "RGB":  15921906
+                                                                                                      },
+                                                                                        "Weight":  0.75,
+                                                                                        "Visible":  "msoTrue"
+                                                                                    }
+                                                                       }
+                                                        },
+                                     "MajorTickMark":  3,
+                                     "MinorTickMark":  -4142,
+                                     "HasTitle":  false
+                                 }
+             },
+    "AxisScale":  {
+                      "Visible":  {
+                                      "x_primary":  "msoTrue",
+                                      "y_primary":  "msoTrue",
+                                      "x_secondary":  "msoTrue"
+                                  },
+                      "ScaleType":  {
+                                        "x_primary":  "xlScaleLinear",
+                                        "y_primary":  "xlScaleLinear",
+                                        "x_secondary":  "xlScaleLinear"
+                                    }
+                  },
+    "Serieses":  {
+                     "y":  {
+                               "Name":  "y",
+                               "ChartType":  "xlXYScatterSmooth",
+                               "XValues":  [
+                                               1.0,
+                                               2.0,
+                                               3.0,
+                                               4.0,
+                                               5.0,
+                                               6.0,
+                                               7.0,
+                                               8.0,
+                                               9.0,
+                                               10.0,
+                                               11.0,
+                                               12.0,
+                                               13.0,
+                                               14.0
+                                           ],
+                               "Values":  [
+                                              2.0,
+                                              4.0,
+                                              9.0,
+                                              16.0,
+                                              25.0,
+                                              36.0,
+                                              49.0,
+                                              64.0,
+                                              81.0,
+                                              100.0,
+                                              121.0,
+                                              144.0,
+                                              169.0,
+                                              196.0
+                                          ],
+                               "Formula":  "=SERIES(Sheet1!$C$1,Sheet1!$B$2:$B$15,Sheet1!$C$2:$C$15,1)",
+                               "IsFiltered":  false,
+                               "AxisGroup":  "xlPrimary",
+                               "PlotOrder":  1,
+                               "MarkerStyle":  "xlMarkerStyleCircle",
+                               "MarkerSize":  5,
+                               "Format":  {
+                                              "Line":  {
+                                                           "ForeColor":  {
+                                                                             "RGB":  8544277,
+                                                                             "Type":  1
+                                                                         },
+                                                           "DashStyle":  "msoLineSolid",
+                                                           "Weight":  1.5,
+                                                           "Visible":  "msoTrue"
+                                                       }
+                                          },
+                               "MarkerBackgroundColor":  8544277,
+                               "MarkerForegroundColor":  8544277,
+                               "Trendlines":  [
+
+                                              ]
+                           },
+                     "z":  {
+                               "Name":  "z",
+                               "ChartType":  "xlXYScatterSmooth",
+                               "XValues":  [
+                                               1.0,
+                                               2.0,
+                                               3.0,
+                                               4.0,
+                                               5.0,
+                                               6.0,
+                                               7.0,
+                                               8.0,
+                                               9.0,
+                                               10.0,
+                                               11.0,
+                                               12.0,
+                                               13.0,
+                                               14.0
+                                           ],
+                               "Values":  [
+                                              1.0,
+                                              2.0,
+                                              3.0,
+                                              4.0,
+                                              5.0,
+                                              6.0,
+                                              7.0,
+                                              8.0,
+                                              9.0,
+                                              10.0,
+                                              11.0,
+                                              12.0,
+                                              13.0,
+                                              14.0
+                                          ],
+                               "Formula":  "=SERIES(Sheet1!$D$1,Sheet1!$B$2:$B$15,Sheet1!$D$2:$D$15,2)",
+                               "IsFiltered":  false,
+                               "AxisGroup":  "xlPrimary",
+                               "PlotOrder":  1,
+                               "MarkerStyle":  "xlMarkerStyleCircle",
+                               "MarkerSize":  5,
+                               "Format":  {
+                                              "Line":  {
+                                                           "ForeColor":  {
+                                                                             "RGB":  3305961,
+                                                                             "Type":  1
+                                                                         },
+                                                           "DashStyle":  "msoLineSolid",
+                                                           "Weight":  1.5,
+                                                           "Visible":  "msoTrue"
+                                                       }
+                                          },
+                               "MarkerBackgroundColor":  3305961,
+                               "MarkerForegroundColor":  3305961,
+                               "Trendlines":  [
+
+                                              ]
+                           }
+                 },
+    "Legend":  {
+                   "Position":  "xlLegendPositionBottom",
+                   "IncludeInLayout":  true,
+                   "Visible":  "msoTrue",
+                   "Top":  191.09,
+                   "Left":  141.8,
+                   "Width":  68.4,
+                   "Height":  14.91
+               },
+    "PlotArea":  {
+                     "Format":  {
+                                    "Line":  {
+                                                 "ForeColor":  {
+                                                                   "RGB":  0
+                                                               },
+                                                 "Visible":  "msoTrue"
+                                             }
+                                },
+                     "Border":  {
+                                    "LineStyle":  -4142,
+                                    "ColorIndex":  -4142
+                                }
+                 }
+}
