@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -24,10 +27,26 @@ from .widgets import (
     MarkerPickerWidget,
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
+    NoWheelSpinBox,
     ScrubLabel,
     SectionCard,
     SegmentedControl,
     color_dot_pixmap,
+)
+
+DATA_LABEL_CONTENT_ITEMS: tuple[tuple[str, str], ...] = (
+    ("Y値", "y"),
+    ("X, Y", "xy"),
+    ("系列名", "series"),
+    ("系列名 + Y", "series_y"),
+)
+
+LABEL_POSITION_ITEMS: tuple[tuple[str, str], ...] = (
+    ("上", "above"),
+    ("右", "right"),
+    ("中央", "center"),
+    ("下", "below"),
+    ("左", "left"),
 )
 
 
@@ -36,6 +55,8 @@ class SeriesPanel(QWidget):
 
     chart_edited = Signal(str)
     series_visibility_changed = Signal(set)
+    series_selected = Signal(str)
+    detail_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -150,7 +171,20 @@ class SeriesPanel(QWidget):
 
         self.data_labels_check = QCheckBox("点に値ラベルを表示")
         self.data_labels_check.toggled.connect(self._on_data_labels_changed)
-        prop_card.add_row("ラベル", self.data_labels_check, label_width=64)
+        self.detail_style_btn = QPushButton("詳細設定...")
+        self.detail_style_btn.setObjectName("subtleChip")
+        self.detail_style_btn.setToolTip(
+            "重ね順・透過度・マーカー枠幅・ラベル詳細・引き出しラベルを別ウィンドウで編集"
+        )
+        self.detail_style_btn.clicked.connect(
+            lambda: self.detail_requested.emit(self._selected_key or "")
+        )
+        prop_card.add_row(
+            "ラベル",
+            self.data_labels_check,
+            self.detail_style_btn,
+            label_width=64,
+        )
         root.addWidget(prop_card)
 
         # 3. Batch Actions
@@ -176,6 +210,9 @@ class SeriesPanel(QWidget):
         root.addWidget(batch_card)
 
         root.addStretch(1)
+
+    def current_series_key(self) -> str | None:
+        return self._selected_key
 
     def select_series(self, series_key: str) -> None:
         self._selected_key = series_key
@@ -215,6 +252,7 @@ class SeriesPanel(QWidget):
             self._selected_key = self._selected_series().key
 
         self._syncing = True
+        self.setUpdatesEnabled(False)
         try:
             self.series_list.clear()
             selected_row = 0
@@ -272,6 +310,7 @@ class SeriesPanel(QWidget):
             self.marker_edge_btn.set_color(edge_col)
             self.data_labels_check.setChecked(series.data_labels_visible)
         finally:
+            self.setUpdatesEnabled(True)
             self._syncing = False
 
     def _on_list_row_changed(self, row: int) -> None:
@@ -282,6 +321,8 @@ class SeriesPanel(QWidget):
             return
         self._selected_key = item.data(Qt.ItemDataRole.UserRole)
         self.populate(self._chart, self._visible_series)
+        if self._selected_key:
+            self.series_selected.emit(str(self._selected_key))
 
     @staticmethod
     def _apply_series_item_style(
@@ -511,3 +552,348 @@ class SeriesPanel(QWidget):
         apply_standard_series_cycle(self._chart)
         self.populate(self._chart, self._visible_series)
         self.chart_edited.emit("定番マーカー・配色を全系列へ割当")
+
+
+class SeriesDetailDialog(QDialog):
+    """Non-modal floating tool window for secondary series styling and labels."""
+
+    chart_edited = Signal(str)
+    series_selected = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("系列の詳細設定")
+        self.setWindowFlag(Qt.WindowType.Tool, True)
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(360, 260)
+
+        self._positioned_once = False
+        self._chart: ChartModel | None = None
+        self._selected_key: str | None = None
+        self._syncing = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        # Top series selector
+        self.series_combo = NoWheelComboBox()
+        self.series_combo.currentIndexChanged.connect(self._on_series_switched)
+        root.addWidget(self.series_combo)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(8)
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
+
+        # Card 1: Drawing order, opacity, marker edge width
+        order_card = SectionCard("描画順・透過・マーカー枠")
+        self.opacity_spin = NoWheelSpinBox()
+        self.opacity_spin.setRange(0, 100)
+        self.opacity_spin.setSuffix("%")
+        self.opacity_spin.set_step_profile(5, fine=1, coarse=10)
+        self.opacity_spin.setFixedWidth(72)
+        self.opacity_spin.valueChanged.connect(self._on_appearance_changed)
+
+        self.marker_edge_width_spin = NoWheelDoubleSpinBox()
+        self.marker_edge_width_spin.setRange(0.0, 8.0)
+        self.marker_edge_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.marker_edge_width_spin.setDecimals(1)
+        self.marker_edge_width_spin.setFixedWidth(68)
+        self.marker_edge_width_spin.valueChanged.connect(self._on_appearance_changed)
+        order_card.add_row(
+            "外観",
+            ScrubLabel("不透明", self.opacity_spin),
+            self.opacity_spin,
+            ScrubLabel("枠幅", self.marker_edge_width_spin),
+            self.marker_edge_width_spin,
+            label_width=64,
+        )
+
+        self.layer_seg = SegmentedControl(
+            [("behind_grid", "グリッド奥"), ("normal", "通常"), ("front", "最前面")]
+        )
+        self.layer_seg.changed.connect(self._on_layer_changed)
+        order_card.add_row("レイヤー", self.layer_seg, label_width=64)
+
+        self.plot_order_spin = NoWheelSpinBox()
+        self.plot_order_spin.setRange(1, 99)
+        self.plot_order_spin.set_step_profile(1, fine=1, coarse=5)
+        self.plot_order_spin.setFixedWidth(64)
+        self.plot_order_spin.valueChanged.connect(self._on_appearance_changed)
+
+        self.legend_order_spin = NoWheelSpinBox()
+        self.legend_order_spin.setRange(1, 99)
+        self.legend_order_spin.set_step_profile(1, fine=1, coarse=5)
+        self.legend_order_spin.setFixedWidth(64)
+        self.legend_order_spin.valueChanged.connect(self._on_appearance_changed)
+        order_card.add_row(
+            "順序",
+            ScrubLabel("描画順", self.plot_order_spin),
+            self.plot_order_spin,
+            ScrubLabel("凡例順", self.legend_order_spin),
+            self.legend_order_spin,
+            label_width=64,
+        )
+        body_layout.addWidget(order_card)
+
+        # Card 2: Data Labels
+        label_card = SectionCard("データラベル（点に値表示）")
+        self.data_labels_check = QCheckBox("表示")
+        self.data_label_content_combo = NoWheelComboBox()
+        for label, val in DATA_LABEL_CONTENT_ITEMS:
+            self.data_label_content_combo.addItem(label, val)
+        self.data_labels_check.toggled.connect(self._on_data_label_changed)
+        self.data_label_content_combo.currentIndexChanged.connect(self._on_data_label_changed)
+        label_card.add_row(
+            "表示・内容",
+            self.data_labels_check,
+            self.data_label_content_combo,
+            label_width=68,
+        )
+
+        self.data_label_pos_combo = NoWheelComboBox()
+        for label, val in LABEL_POSITION_ITEMS:
+            self.data_label_pos_combo.addItem(label, val)
+        self.data_label_color_btn = ColorSwatchButton("#334155")
+        self.data_label_size_spin = NoWheelDoubleSpinBox()
+        self.data_label_size_spin.setRange(5.0, 28.0)
+        self.data_label_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.data_label_size_spin.setDecimals(1)
+        self.data_label_size_spin.setFixedWidth(64)
+        self.data_label_pos_combo.currentIndexChanged.connect(self._on_data_label_changed)
+        self.data_label_color_btn.color_changed.connect(lambda _c: self._on_data_label_changed())
+        self.data_label_size_spin.valueChanged.connect(self._on_data_label_changed)
+        label_card.add_row(
+            "位置・外観",
+            self.data_label_pos_combo,
+            self.data_label_color_btn,
+            ScrubLabel("pt", self.data_label_size_spin),
+            self.data_label_size_spin,
+            label_width=68,
+        )
+        body_layout.addWidget(label_card)
+
+        # Card 3: Callout Label
+        callout_card = SectionCard("引き出しラベル（コールアウト）")
+        self.callout_vis_check = QCheckBox("表示")
+        self.callout_point_spin = NoWheelSpinBox()
+        self.callout_point_spin.setRange(0, 9999)
+        self.callout_point_spin.setSpecialValueText("自動")
+        self.callout_point_spin.set_step_profile(1, fine=1, coarse=5)
+        self.callout_point_spin.setFixedWidth(78)
+        self.callout_point_spin.setToolTip("0(自動)=中央付近の点 / 1〜N=1始まりの点番号")
+        self.callout_vis_check.toggled.connect(self._on_callout_changed)
+        self.callout_point_spin.valueChanged.connect(self._on_callout_changed)
+        callout_card.add_row(
+            "表示・点番号",
+            self.callout_vis_check,
+            ScrubLabel("点番号", self.callout_point_spin),
+            self.callout_point_spin,
+            label_width=76,
+        )
+
+        self.callout_pos_combo = NoWheelComboBox()
+        for label, val in LABEL_POSITION_ITEMS:
+            self.callout_pos_combo.addItem(label, val)
+        self.callout_color_btn = ColorSwatchButton("#334155")
+        self.callout_size_spin = NoWheelDoubleSpinBox()
+        self.callout_size_spin.setRange(5.0, 28.0)
+        self.callout_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.callout_size_spin.setDecimals(1)
+        self.callout_size_spin.setFixedWidth(64)
+        self.callout_pos_combo.currentIndexChanged.connect(self._on_callout_changed)
+        self.callout_color_btn.color_changed.connect(lambda _c: self._on_callout_changed())
+        self.callout_size_spin.valueChanged.connect(self._on_callout_changed)
+        callout_card.add_row(
+            "位置・外観",
+            self.callout_pos_combo,
+            self.callout_color_btn,
+            ScrubLabel("pt", self.callout_size_spin),
+            self.callout_size_spin,
+            label_width=76,
+        )
+        body_layout.addWidget(callout_card)
+        body_layout.addStretch(1)
+
+        # Footer row
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(6)
+        self.unify_marker_edge_btn = QPushButton("マーカー枠幅を全系列に統一")
+        self.unify_marker_edge_btn.setObjectName("subtleChip")
+        self.unify_marker_edge_btn.clicked.connect(self._on_unify_marker_edge_width)
+        self.close_btn = QPushButton("閉じる")
+        self.close_btn.setObjectName("subtleChip")
+        self.close_btn.clicked.connect(self.hide)
+        footer.addWidget(self.unify_marker_edge_btn)
+        footer.addStretch(1)
+        footer.addWidget(self.close_btn)
+        root.addLayout(footer)
+
+    def current_series_key(self) -> str | None:
+        return self._selected_key
+
+    def select_series(self, series_key: str) -> None:
+        self._selected_key = series_key
+        self.populate(self._chart, series_key)
+
+    def _selected_series(self) -> SeriesData | None:
+        if self._chart is None or not self._chart.series:
+            return None
+        for s in self._chart.series:
+            if s.key == self._selected_key:
+                return s
+        return self._chart.series[0]
+
+    def populate(
+        self,
+        chart: ChartModel | None,
+        series_key: str | None = None,
+    ) -> None:
+        self._chart = chart
+        if series_key is not None:
+            self._selected_key = series_key
+        has_series = chart is not None and bool(chart.series)
+        self.setEnabled(has_series)
+        self._syncing = True
+        self.setUpdatesEnabled(False)
+        try:
+            self.series_combo.clear()
+            if not has_series or chart is None:
+                self._selected_key = None
+                return
+            for s in chart.series:
+                self.series_combo.addItem(
+                    QIcon(color_dot_pixmap(s.color or "#2563EB")),
+                    s.name,
+                    s.key,
+                )
+            series = self._selected_series()
+            if series is None:
+                return
+            self._selected_key = series.key
+            idx = self.series_combo.findData(series.key)
+            self.series_combo.setCurrentIndex(max(idx, 0))
+
+            self.opacity_spin.setValue(int(round(max(0.0, min(1.0, float(series.opacity))) * 100)))
+            self.marker_edge_width_spin.setValue(float(series.marker_line_width))
+            self.layer_seg.set_current(series.layer)
+            self.plot_order_spin.setValue(max(1, int(series.plot_order)))
+            self.legend_order_spin.setValue(max(1, int(series.legend_order)))
+
+            self.data_labels_check.setChecked(series.data_labels_visible)
+            c_idx = self.data_label_content_combo.findData(series.data_label_content)
+            self.data_label_content_combo.setCurrentIndex(max(c_idx, 0))
+            p_idx = self.data_label_pos_combo.findData(series.data_label_position)
+            self.data_label_pos_combo.setCurrentIndex(max(p_idx, 0))
+            self.data_label_color_btn.set_color(series.data_label_color)
+            self.data_label_size_spin.setValue(float(series.data_label_size))
+
+            self.callout_vis_check.setChecked(series.callout_label_visible)
+            self.callout_point_spin.setMaximum(max(len(series.y_values), 1))
+            self.callout_point_spin.setValue(
+                0 if series.callout_label_point_index is None else int(series.callout_label_point_index)
+            )
+            cp_idx = self.callout_pos_combo.findData(series.callout_label_position)
+            self.callout_pos_combo.setCurrentIndex(max(cp_idx, 0))
+            self.callout_color_btn.set_color(series.callout_label_color)
+            self.callout_size_spin.setValue(float(series.callout_label_size))
+        finally:
+            self.setUpdatesEnabled(True)
+            self._syncing = False
+
+    def present_near(self, anchor: QWidget | None) -> None:
+        """Show the non-modal tool window near the upper-right of the canvas."""
+
+        if not self._positioned_once and anchor is not None:
+            screen = anchor.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+            target_w = max(390, self.minimumWidth())
+            max_h = int(avail.height() * 0.78) if avail is not None else 560
+            target_h = max(300, min(self.sizeHint().height(), max_h))
+            self.resize(target_w, target_h)
+            frame = anchor.frameGeometry()
+            x = frame.right() - target_w - 370
+            y = frame.top() + 120
+            if avail is not None:
+                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
+                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
+            self.move(QPoint(x, y))
+            self._positioned_once = True
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_series_switched(self) -> None:
+        if self._syncing:
+            return
+        key = self.series_combo.currentData()
+        if not key:
+            return
+        self._selected_key = str(key)
+        self.populate(self._chart, self._selected_key)
+        self.series_selected.emit(self._selected_key)
+
+    def _on_appearance_changed(self) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.opacity = float(self.opacity_spin.value()) / 100.0
+        s.marker_line_width = float(self.marker_edge_width_spin.value())
+        s.plot_order = int(self.plot_order_spin.value())
+        s.legend_order = int(self.legend_order_spin.value())
+        self.chart_edited.emit("系列の描画順・透過・枠幅を変更")
+
+    def _on_layer_changed(self, layer: str) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.layer = layer  # type: ignore[assignment]
+        self.chart_edited.emit("系列のレイヤーを変更")
+
+    def _on_data_label_changed(self) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.data_labels_visible = self.data_labels_check.isChecked()
+        s.data_label_content = str(self.data_label_content_combo.currentData() or "y")  # type: ignore[assignment]
+        s.data_label_position = str(self.data_label_pos_combo.currentData() or "above")  # type: ignore[assignment]
+        s.data_label_color = self.data_label_color_btn.color()
+        s.data_label_size = float(self.data_label_size_spin.value())
+        self.chart_edited.emit("データラベル詳細を変更")
+
+    def _on_callout_changed(self) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.callout_label_visible = self.callout_vis_check.isChecked()
+        pt_val = int(self.callout_point_spin.value())
+        s.callout_label_point_index = None if pt_val <= 0 else pt_val
+        s.callout_label_position = str(self.callout_pos_combo.currentData() or "right")  # type: ignore[assignment]
+        s.callout_label_color = self.callout_color_btn.color()
+        s.callout_label_size = float(self.callout_size_spin.value())
+        self.chart_edited.emit("引き出しラベルを変更")
+
+    def _on_unify_marker_edge_width(self) -> None:
+        if self._chart is None:
+            return
+        target = float(self.marker_edge_width_spin.value())
+        for item in self._chart.series:
+            item.marker_line_width = target
+        self.chart_edited.emit("全系列のマーカー枠幅を統一")

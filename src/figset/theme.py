@@ -18,7 +18,7 @@ def studio_stylesheet(font_stack: str) -> str:
         Path(__file__).resolve().parent / "assets" / "check.svg"
     ).as_posix()
     sheet = """
-    QMainWindow, QWidget#studioRoot {
+    QMainWindow, QDialog, QWidget#studioRoot {
         background: #F6F8FB;
         color: #0F172A;
         font-size: 12px;
@@ -49,6 +49,7 @@ def studio_stylesheet(font_stack: str) -> str:
     QFrame#bottomMicroBar {
         background: #FFFFFF;
         border-top: 1px solid #E2E8F0;
+        border-bottom: 1px solid #CBD5E1;
     }
     QFrame#inspectorContainer {
         background: #F6F8FB;
@@ -431,6 +432,65 @@ def studio_stylesheet(font_stack: str) -> str:
     QCheckBox {
         spacing: 6px;
         color: #1E293B;
+    }
+
+    /* Modern Scrollbars */
+    QScrollBar:vertical {
+        background: transparent;
+        border: none;
+        width: 10px;
+        margin: 2px 2px 2px 0;
+    }
+    QScrollBar::handle:vertical {
+        background: rgba(100, 116, 139, 95);
+        border-radius: 4px;
+        min-height: 28px;
+    }
+    QScrollBar::handle:vertical:hover {
+        background: rgba(71, 85, 105, 160);
+    }
+    QScrollBar::handle:vertical:pressed {
+        background: rgba(37, 99, 235, 185);
+    }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+        height: 0px;
+        width: 0px;
+        border: none;
+        background: none;
+    }
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+        background: transparent;
+    }
+
+    QScrollBar:horizontal {
+        background: transparent;
+        border: none;
+        height: 10px;
+        margin: 0 2px 2px 2px;
+    }
+    QScrollBar::handle:horizontal {
+        background: rgba(100, 116, 139, 95);
+        border-radius: 4px;
+        min-width: 28px;
+    }
+    QScrollBar::handle:horizontal:hover {
+        background: rgba(71, 85, 105, 160);
+    }
+    QScrollBar::handle:horizontal:pressed {
+        background: rgba(37, 99, 235, 185);
+    }
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+        height: 0px;
+        width: 0px;
+        border: none;
+        background: none;
+    }
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+        background: transparent;
+    }
+    QAbstractScrollArea::corner {
+        background: transparent;
+        border: none;
     }
     """
     return (

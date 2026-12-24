@@ -40,9 +40,9 @@ from .excel_chart_loader import ChartJsonError, load_chart_json
 from .excel_chart_mapper import ExcelChartMapper
 from .models import ChartModel
 from .mpl_canvas import ChartCanvas, UI_FONT_STACK_QSS
-from .panel_axis import AxisPanel
-from .panel_legend import LegendExtraPanel
-from .panel_series import SeriesPanel
+from .panel_axis import AxisDetailDialog, AxisPanel
+from .panel_legend import LegendDetailDialog, LegendExtraPanel
+from .panel_series import SeriesDetailDialog, SeriesPanel
 from .panel_style import StyleFramePanel
 from .plot_geometry import resolved_plot_rect_px
 from .plugins import (
@@ -175,6 +175,7 @@ class FigSetStudioWindow(QMainWindow):
         self.splitter.setCollapsible(1, False)
         self.splitter.setSizes([980, 400])
         root_layout.addWidget(self.splitter, stretch=1)
+        root_layout.addWidget(self._build_bottom_micro_bar())
 
         self.setCentralWidget(root)
 
@@ -363,6 +364,7 @@ class FigSetStudioWindow(QMainWindow):
         self.canvas = ChartCanvas()
         self.canvas.selection_changed.connect(self._on_canvas_selection_changed)
         self.canvas.selection_cleared.connect(self._on_canvas_selection_cleared)
+        self.canvas.property_requested.connect(self._on_canvas_property_requested)
         self.canvas.drag_started.connect(self._on_canvas_drag_started)
         self.canvas.drag_moved.connect(self._on_canvas_drag_moved)
         self.canvas.drag_finished.connect(self._on_canvas_drag_finished)
@@ -378,7 +380,6 @@ class FigSetStudioWindow(QMainWindow):
         self.stage_stack.addWidget(canvas_page)
 
         stage_layout.addWidget(self.stage_stack, stretch=1)
-        stage_layout.addWidget(self._build_bottom_micro_bar())
 
         self.toast = ToastBanner(self.stage_stack)
         return stage
@@ -468,10 +469,16 @@ class FigSetStudioWindow(QMainWindow):
             limits_provider=self._axis_limits_for_panel,
             intervals_provider=self._axis_intervals_for_panel,
         )
+        self.axis_detail_dialog = AxisDetailDialog(
+            intervals_provider=self._axis_intervals_for_panel,
+            parent=self,
+        )
         self.series_panel = SeriesPanel()
+        self.series_detail_dialog = SeriesDetailDialog(parent=self)
         self.legend_panel = LegendExtraPanel(
             initial_dir_provider=self._active_document_dir
         )
+        self.legend_detail_dialog = LegendDetailDialog(parent=self)
 
         self.style_panel.chart_edited.connect(self._on_chart_edited)
         self.style_panel.plot_lock_toggled.connect(self._on_plot_lock_toggled)
@@ -480,10 +487,20 @@ class FigSetStudioWindow(QMainWindow):
         self.style_panel.recipe_save_requested.connect(self._save_custom_recipe)
         self.style_panel.recipe_delete_requested.connect(self._delete_custom_recipe)
 
-        self.axis_panel.chart_edited.connect(self._on_chart_edited)
-        self.series_panel.chart_edited.connect(self._on_chart_edited)
+        self.axis_panel.chart_edited.connect(self._on_axis_panel_chart_edited)
+        self.axis_panel.axis_selected.connect(self._on_axis_panel_axis_selected)
+        self.axis_panel.detail_requested.connect(self.open_axis_detail_dialog)
+        self.axis_detail_dialog.chart_edited.connect(self._on_axis_detail_chart_edited)
+        self.axis_detail_dialog.axis_selected.connect(self._on_axis_detail_axis_selected)
+        self.series_panel.chart_edited.connect(self._on_series_panel_chart_edited)
         self.series_panel.series_visibility_changed.connect(self._on_series_visibility_changed)
-        self.legend_panel.chart_edited.connect(self._on_chart_edited)
+        self.series_panel.series_selected.connect(self._on_series_panel_selected)
+        self.series_panel.detail_requested.connect(self.open_series_detail_dialog)
+        self.series_detail_dialog.chart_edited.connect(self._on_series_detail_chart_edited)
+        self.series_detail_dialog.series_selected.connect(self._on_series_detail_selected)
+        self.legend_panel.chart_edited.connect(self._on_legend_panel_chart_edited)
+        self.legend_panel.legend_detail_requested.connect(self.open_legend_detail_dialog)
+        self.legend_detail_dialog.chart_edited.connect(self._on_legend_detail_chart_edited)
         self.legend_panel.state_selected.connect(self._switch_active_state)
         self.legend_panel.save_state_requested.connect(self._save_state_to_current_file)
         self.legend_panel.toast_requested.connect(self._show_toast)
@@ -854,8 +871,11 @@ class FigSetStudioWindow(QMainWindow):
     # ------------------------------------------------------------------
     @staticmethod
     def _snapshot_for(doc: ChartDocument) -> dict[str, Any]:
+        state = chart_to_app_state(doc.chart, source_key=doc.source_key)
+        state.pop("CreatedAt", None)
+        state.pop("UpdatedAt", None)
         return {
-            "state": chart_to_app_state(doc.chart, source_key=doc.source_key),
+            "state": state,
             "visible_series": sorted(doc.visible_series),
         }
 
@@ -885,6 +905,84 @@ class FigSetStudioWindow(QMainWindow):
         if doc is None:
             return
         self._record_edit(doc, sync_panels=False)
+
+    def _on_axis_panel_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.axis_detail_dialog.populate(doc.chart, self.axis_panel.current_axis_key())
+
+    def _on_axis_detail_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.axis_panel.populate(doc.chart)
+
+    def _on_axis_panel_axis_selected(self, axis_key: str) -> None:
+        self.axis_detail_dialog.select_axis(axis_key)
+
+    def _on_axis_detail_axis_selected(self, axis_key: str) -> None:
+        self.axis_panel.select_axis(axis_key)
+
+    def open_axis_detail_dialog(self, axis_key: str | None = None) -> None:
+        doc = self.active_document()
+        target_axis_key = axis_key or self.axis_panel.current_axis_key()
+        if axis_key is not None:
+            self.axis_panel.select_axis(target_axis_key)
+        self.axis_detail_dialog.populate(doc.chart if doc is not None else None, target_axis_key)
+        self.axis_detail_dialog.present_near(self)
+
+    def _on_series_panel_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.series_detail_dialog.populate(
+                doc.chart, self.series_panel.current_series_key()
+            )
+
+    def _on_series_detail_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.series_panel.populate(doc.chart, doc.visible_series)
+
+    def _on_series_panel_selected(self, series_key: str) -> None:
+        self.series_detail_dialog.select_series(series_key)
+
+    def _on_series_detail_selected(self, series_key: str) -> None:
+        self.series_panel.select_series(series_key)
+
+    def open_series_detail_dialog(self, series_key: str | None = None) -> None:
+        doc = self.active_document()
+        target_key = series_key or self.series_panel.current_series_key()
+        if target_key:
+            self.series_panel.select_series(target_key)
+        self.series_detail_dialog.populate(
+            doc.chart if doc is not None else None, target_key
+        )
+        self.series_detail_dialog.present_near(self)
+
+    def _on_legend_panel_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.legend_detail_dialog.populate(doc.chart)
+
+    def _on_legend_detail_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.legend_panel.populate(doc.chart)
+            self.series_panel.populate(doc.chart, doc.visible_series)
+            self.series_detail_dialog.populate(
+                doc.chart, self.series_panel.current_series_key()
+            )
+
+    def open_legend_detail_dialog(self, mode: str = "legend") -> None:
+        doc = self.active_document()
+        self.legend_detail_dialog.set_mode(mode)
+        self.legend_detail_dialog.populate(doc.chart if doc is not None else None)
+        self.legend_detail_dialog.present_near(self)
 
     def _on_series_visibility_changed(self, visible: set[str]) -> None:
         doc = self.active_document()
@@ -1251,10 +1349,12 @@ class FigSetStudioWindow(QMainWindow):
             self._switch_inspector_tab("axis")
             if axis_key:
                 self.axis_panel.select_axis(axis_key)
+                self.axis_detail_dialog.select_axis(axis_key)
         elif target_type in {"series", "series_label"}:
             self._switch_inspector_tab("series")
             if target_key:
                 self.series_panel.select_series(target_key)
+                self.series_detail_dialog.select_series(target_key)
         elif target_type in {"legend", "legend_table"}:
             self._switch_inspector_tab("legend")
         elif target_type == "external_shape":
@@ -1266,6 +1366,23 @@ class FigSetStudioWindow(QMainWindow):
 
     def _on_canvas_selection_cleared(self) -> None:
         self.selection_pill.setText("選択なし（グラフ要素をクリックで編集）")
+
+    def _on_canvas_property_requested(
+        self,
+        label: str,
+        target_type: str,
+        target_key: str,
+    ) -> None:
+        self._on_canvas_selection_changed(label, target_type, target_key)
+        if target_type in {"axis", "axis_title", "tick", "grid", "spine"}:
+            axis_key = self._resolve_axis_key(target_type, target_key) or self.axis_panel.current_axis_key()
+            self.open_axis_detail_dialog(axis_key)
+        elif target_type in {"series", "series_label"}:
+            self.open_series_detail_dialog(target_key or self.series_panel.current_series_key())
+        elif target_type == "legend":
+            self.open_legend_detail_dialog("legend")
+        elif target_type == "legend_table":
+            self.open_legend_detail_dialog("table")
 
     def _on_canvas_drag_started(self, _target_type: str, _target_key: str) -> None:
         doc = self.active_document()
@@ -1281,6 +1398,23 @@ class FigSetStudioWindow(QMainWindow):
     ) -> None:
         if target_type == "external_shape":
             self.legend_panel.sync_external_shape_position(target_key, left, top)
+        elif target_type == "legend":
+            self.legend_detail_dialog.sync_legend_position(left, top)
+        elif target_type == "legend_table":
+            self.legend_detail_dialog.sync_legend_table_position(left, 1.0 - top)
+        elif target_type in {"axis_title", "tick"}:
+            doc = self.active_document()
+            if doc is None:
+                return
+            axis = doc.chart.axis_settings(target_key)
+            if axis is None:
+                return
+            if target_type == "axis_title":
+                self.axis_detail_dialog.sync_axis_label_pad(target_key, axis.axis_label_pad)
+                self.selection_pill.setText(f"軸タイトル距離: {axis.axis_label_pad:.1f} pt")
+            else:
+                self.axis_detail_dialog.sync_tick_label_pad(target_key, axis.tick_label_pad)
+                self.selection_pill.setText(f"目盛ラベル距離: {axis.tick_label_pad:.1f} pt")
 
     def _on_canvas_drag_finished(
         self,
@@ -1396,10 +1530,12 @@ class FigSetStudioWindow(QMainWindow):
         if doc is None:
             self.canvas.plot_chart(None)
             self.axis_panel.refresh_resolved_auto_values()
+            self.axis_detail_dialog.refresh_resolved_auto_values()
             self._update_geometry_readout()
             return
         self.canvas.plot_chart(doc.chart, doc.visible_series)
         self.axis_panel.refresh_resolved_auto_values()
+        self.axis_detail_dialog.refresh_resolved_auto_values()
         self._sync_rendered_geometry_ui()
 
     def _set_zoom(self, zoom: float) -> None:
@@ -1432,8 +1568,11 @@ class FigSetStudioWindow(QMainWindow):
         visible = doc.visible_series if doc is not None else set()
         self.style_panel.populate(chart, resolved_rect=self._active_resolved_plot_rect())
         self.axis_panel.populate(chart)
+        self.axis_detail_dialog.populate(chart, self.axis_panel.current_axis_key())
         self.series_panel.populate(chart, visible)
+        self.series_detail_dialog.populate(chart, self.series_panel.current_series_key())
         self.legend_panel.populate(chart)
+        self.legend_detail_dialog.populate(chart)
 
     def _refresh_state_selectors(self) -> None:
         doc = self.active_document()
@@ -1516,4 +1655,7 @@ class FigSetStudioWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._pending_redraw_timer.stop()
+        self.axis_detail_dialog.close()
+        self.series_detail_dialog.close()
+        self.legend_detail_dialog.close()
         super().closeEvent(event)

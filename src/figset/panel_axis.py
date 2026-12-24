@@ -5,13 +5,18 @@ from __future__ import annotations
 import math
 from typing import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +33,21 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
 )
+
+
+AXIS_LINE_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("実線", "solid"),
+    ("破線", "dashed"),
+    ("点線", "dotted"),
+    ("一点鎖線", "dashdot"),
+)
+
+
+def _make_line_style_combo() -> NoWheelComboBox:
+    combo = NoWheelComboBox()
+    for label, value in AXIS_LINE_STYLE_ITEMS:
+        combo.addItem(label, value)
+    return combo
 
 
 def suggest_axis_exponent(limits: tuple[float, float] | None) -> int:
@@ -51,6 +71,7 @@ class AxisPanel(QWidget):
 
     chart_edited = Signal(str)
     axis_selected = Signal(str)
+    detail_requested = Signal(str)
 
     def __init__(
         self,
@@ -173,6 +194,7 @@ class AxisPanel(QWidget):
         mlbl = QLabel("軸データ型")
         mlbl.setObjectName("fieldLabel")
         mlbl.setFixedWidth(68)
+        self._coord_mode_label = mlbl
         mr_layout.addWidget(mlbl)
         mr_layout.addWidget(self.coord_mode_combo, stretch=1)
         mode_layout.addWidget(mode_row)
@@ -184,6 +206,7 @@ class AxisPanel(QWidget):
         dlbl = QLabel("日付書式")
         dlbl.setObjectName("fieldLabel")
         dlbl.setFixedWidth(68)
+        self._date_format_label = dlbl
         self.date_format_combo = NoWheelComboBox()
         for label, val in (
             ("yyyy/MM/dd", "%Y/%m/%d"),
@@ -197,6 +220,7 @@ class AxisPanel(QWidget):
         dc_layout.addWidget(dlbl)
         dc_layout.addWidget(self.date_format_combo, stretch=1)
         mode_layout.addWidget(self.date_controls_row)
+        self.date_controls_row.setVisible(False)
         range_card.add_widget(self.axis_mode_widget)
         root.addWidget(range_card)
 
@@ -211,7 +235,6 @@ class AxisPanel(QWidget):
             ]
         )
         self.linear_num_seg.changed.connect(self._on_linear_num_mode_changed)
-        num_card.add_widget(self.linear_num_seg)
 
         self.log_num_seg = SegmentedControl(
             [
@@ -222,7 +245,21 @@ class AxisPanel(QWidget):
             ]
         )
         self.log_num_seg.changed.connect(self._on_log_num_mode_changed)
-        num_card.add_widget(self.log_num_seg)
+
+        self.num_mode_stack = QStackedWidget()
+        self.num_mode_stack.addWidget(self.linear_num_seg)
+        self.num_mode_stack.addWidget(self.log_num_seg)
+        self.num_mode_stack.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+        stack_h = max(
+            self.linear_num_seg.sizeHint().height(),
+            self.log_num_seg.sizeHint().height(),
+        )
+        if stack_h > 0:
+            self.num_mode_stack.setFixedHeight(stack_h)
+        num_card.add_widget(self.num_mode_stack)
 
         self.axis_exp_row = QWidget()
         exp_layout = QHBoxLayout(self.axis_exp_row)
@@ -315,8 +352,9 @@ class AxisPanel(QWidget):
         self.minor_grid_check = QCheckBox("副グリッド")
         self.major_grid_check.toggled.connect(self._on_grid_line_changed)
         self.minor_grid_check.toggled.connect(self._on_grid_line_changed)
+
         self.axis_color_btn = ColorSwatchButton("#0F172A")
-        self.axis_color_btn.color_changed.connect(lambda _c: self._on_grid_line_changed())
+        self.axis_color_btn.color_changed.connect(self._on_axis_line_color_changed)
         self.axis_width_spin = NoWheelDoubleSpinBox()
         self.axis_width_spin.setRange(0.2, 6.0)
         self.axis_width_spin.set_step_profile(0.5, fine=0.1, coarse=1.0)
@@ -337,10 +375,21 @@ class AxisPanel(QWidget):
             label_width=68,
         )
 
-        self.copy_axis_style_btn = QPushButton("この軸の体裁（書式・目盛・色）を他の軸にもコピー")
+        btn_row = QWidget()
+        btn_layout = QHBoxLayout(btn_row)
+        btn_layout.setContentsMargins(0, 0, 0, 0)
+        btn_layout.setSpacing(6)
+        self.detail_style_btn = QPushButton("詳細スタイル...")
+        self.detail_style_btn.setObjectName("subtleChip")
+        self.detail_style_btn.setToolTip("距離・グリッド線種・目盛線・文字色を別ウィンドウで編集")
+        self.detail_style_btn.clicked.connect(lambda: self.detail_requested.emit(self._axis_key))
+        self.copy_axis_style_btn = QPushButton("他の軸へコピー")
         self.copy_axis_style_btn.setObjectName("subtleChip")
+        self.copy_axis_style_btn.setToolTip("この軸の体裁（書式・目盛・グリッド・色）を他の軸にもコピー")
         self.copy_axis_style_btn.clicked.connect(self._on_copy_style_to_all)
-        style_card.add_widget(self.copy_axis_style_btn)
+        btn_layout.addWidget(self.detail_style_btn, stretch=1)
+        btn_layout.addWidget(self.copy_axis_style_btn, stretch=1)
+        style_card.add_widget(btn_row)
         root.addWidget(style_card)
 
         root.addStretch(1)
@@ -376,6 +425,7 @@ class AxisPanel(QWidget):
             return
 
         self._syncing = True
+        self.setUpdatesEnabled(False)
         try:
             self.axis_seg.set_item_enabled("x_secondary", chart.x_secondary_axis is not None)
             self.axis_seg.set_item_enabled("y_secondary", chart.y_secondary_axis is not None)
@@ -397,13 +447,15 @@ class AxisPanel(QWidget):
             self.cross_value_edit.set_value(axis.crosses_at)
             self.cross_value_edit.setEnabled(axis.cross_mode == "value")
 
-            # Axis data mode visibility (X axes, or Y for horizontal bar)
-            show_mode = (
+            # Keep axis data mode row always visible to prevent layout shift across X/Y switches
+            can_edit_mode = (
                 self._axis_key.startswith("x_")
                 or (chart.chart_type == "bar" and self._axis_key.startswith("y_"))
             )
-            self.axis_mode_widget.setVisible(show_mode)
-            if show_mode:
+            self.axis_mode_widget.setVisible(True)
+            self.coord_mode_combo.setEnabled(can_edit_mode)
+            self._coord_mode_label.setEnabled(can_edit_mode)
+            if can_edit_mode:
                 mode_val = (
                     f"datetime:{chart.data.date_encoding}"
                     if chart.x_mode == "datetime"
@@ -411,15 +463,22 @@ class AxisPanel(QWidget):
                 )
                 idx = self.coord_mode_combo.findData(mode_val)
                 self.coord_mode_combo.setCurrentIndex(max(idx, 0))
-                is_dt = chart.x_mode == "datetime"
-                self.date_controls_row.setVisible(is_dt)
-                df_idx = self.date_format_combo.findData(chart.data.date_format)
-                self.date_format_combo.setCurrentIndex(max(df_idx, 0))
+                self.coord_mode_combo.setToolTip("")
+            else:
+                val_idx = self.coord_mode_combo.findData("value")
+                self.coord_mode_combo.setCurrentIndex(max(val_idx, 0))
+                self.coord_mode_combo.setToolTip("数値軸のため固定（データ型はX軸側で設定）")
+
+            is_dt = chart.x_mode == "datetime"
+            self.date_controls_row.setVisible(is_dt)
+            self.date_format_combo.setEnabled(can_edit_mode and is_dt)
+            self._date_format_label.setEnabled(can_edit_mode and is_dt)
+            df_idx = self.date_format_combo.findData(chart.data.date_format)
+            self.date_format_combo.setCurrentIndex(max(df_idx, 0))
 
             # Number formatting & 10^n
             is_log = axis.scale == "log"
-            self.linear_num_seg.setVisible(not is_log)
-            self.log_num_seg.setVisible(is_log)
+            self.num_mode_stack.setCurrentIndex(1 if is_log else 0)
             exp_val = parse_axis_exponent_tag(axis.display_unit, axis.unit_tag)
             if not is_log:
                 if exp_val is not None:
@@ -457,6 +516,7 @@ class AxisPanel(QWidget):
             self.axis_color_btn.set_color(axis.axis_line_color)
             self.axis_width_spin.setValue(float(axis.axis_line_width))
         finally:
+            self.setUpdatesEnabled(True)
             self._syncing = False
         self.refresh_resolved_auto_values()
 
@@ -464,7 +524,12 @@ class AxisPanel(QWidget):
         """Show live matplotlib-resolved numeric values as placeholders for Auto fields."""
 
         if self._chart is None:
-            for edit in (self.min_edit, self.max_edit, self.major_unit_edit, self.cross_value_edit):
+            for edit in (
+                self.min_edit,
+                self.max_edit,
+                self.major_unit_edit,
+                self.cross_value_edit,
+            ):
                 edit.set_auto_value(None)
             return
         axis = self._current_axis()
@@ -545,6 +610,7 @@ class AxisPanel(QWidget):
         axis.minimum = None
         axis.maximum = None
         axis.major_unit = None
+        axis.minor_unit = None
         self.populate(self._chart)
         self.chart_edited.emit("軸範囲を自動にリセット")
 
@@ -578,7 +644,7 @@ class AxisPanel(QWidget):
         self.chart_edited.emit("軸の交差位置を変更")
 
     def _on_coord_mode_changed(self) -> None:
-        if self._syncing or self._chart is None:
+        if self._syncing or self._chart is None or not self.coord_mode_combo.isEnabled():
             return
         val = str(self.coord_mode_combo.currentData() or "value")
         if val.startswith("datetime:"):
@@ -597,7 +663,7 @@ class AxisPanel(QWidget):
         self.chart_edited.emit("軸データ型を変更")
 
     def _on_date_format_changed(self) -> None:
-        if self._syncing or self._chart is None:
+        if self._syncing or self._chart is None or not self.date_format_combo.isEnabled():
             return
         self._chart.data.date_format = str(self.date_format_combo.currentData() or "%Y/%m/%d")
         self.chart_edited.emit("日付書式を変更")
@@ -715,6 +781,18 @@ class AxisPanel(QWidget):
         axis.tick_label_rotation = float(rot)
         self.chart_edited.emit("目盛角度を変更")
 
+    def _on_axis_line_color_changed(self, color: str) -> None:
+        if self._syncing:
+            return
+        axis = self._current_axis()
+        if axis is None:
+            return
+        previous_axis_color = axis.axis_line_color
+        axis.axis_line_color = color
+        if axis.tick_line_color.lower() == previous_axis_color.lower():
+            axis.tick_line_color = color
+        self.chart_edited.emit("軸線の色を変更")
+
     def _on_grid_line_changed(self) -> None:
         if self._syncing:
             return
@@ -723,10 +801,372 @@ class AxisPanel(QWidget):
             return
         axis.major_grid = self.major_grid_check.isChecked()
         axis.minor_grid = self.minor_grid_check.isChecked()
-        axis.axis_line_color = self.axis_color_btn.color()
-        axis.tick_line_color = self.axis_color_btn.color()
         axis.axis_line_width = float(self.axis_width_spin.value())
         self.chart_edited.emit("グリッド・軸線を変更")
+
+    def _on_copy_style_to_all(self) -> None:
+        if self._chart is None:
+            return
+        source = self._current_axis()
+        if source is None:
+            return
+        for key in ("x_primary", "y_primary", "x_secondary", "y_secondary"):
+            if key == self._axis_key:
+                continue
+            target = self._chart.axis_settings(key)
+            if target is not None:
+                target.copy_style_from(source)
+        self.chart_edited.emit("軸スタイルを他の軸へコピー")
+
+
+class AxisDetailDialog(QDialog):
+    """Non-modal floating tool window for secondary axis appearance settings."""
+
+    chart_edited = Signal(str)
+    axis_selected = Signal(str)
+
+    def __init__(
+        self,
+        intervals_provider: Callable[[str], tuple[float | None, float | None] | None] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("軸の詳細スタイル")
+        self.setWindowFlag(Qt.WindowType.Tool, True)
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(360, 260)
+
+        self._positioned_once = False
+        self._chart: ChartModel | None = None
+        self._axis_key = "y_primary"
+        self._syncing = False
+        self._intervals_provider = intervals_provider
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        self.axis_seg = SegmentedControl(
+            [
+                ("x_primary", "主 X"),
+                ("y_primary", "主 Y"),
+                ("x_secondary", "第2 X"),
+                ("y_secondary", "第2 Y"),
+            ]
+        )
+        self.axis_seg.set_current(self._axis_key)
+        self.axis_seg.changed.connect(self._on_axis_switched)
+        root.addWidget(self.axis_seg)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(8)
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
+
+        # Card 1: Distances & Minor interval
+        dist_card = SectionCard("距離・副目盛")
+        self.tick_pad_spin = NoWheelDoubleSpinBox()
+        self.tick_pad_spin.setRange(-20.0, 60.0)
+        self.tick_pad_spin.set_step_profile(1.0, fine=0.5, coarse=4.0)
+        self.tick_pad_spin.setDecimals(1)
+        self.tick_pad_spin.setFixedWidth(70)
+        self.tick_pad_spin.setToolTip("軸線から目盛数値までの距離 (pt)")
+        self.tick_pad_spin.valueChanged.connect(self._on_distance_changed)
+
+        self.axis_label_pad_spin = NoWheelDoubleSpinBox()
+        self.axis_label_pad_spin.setRange(-20.0, 80.0)
+        self.axis_label_pad_spin.set_step_profile(1.0, fine=0.5, coarse=4.0)
+        self.axis_label_pad_spin.setDecimals(1)
+        self.axis_label_pad_spin.setFixedWidth(70)
+        self.axis_label_pad_spin.setToolTip("目盛数値から軸タイトルまでの距離 (pt)")
+        self.axis_label_pad_spin.valueChanged.connect(self._on_distance_changed)
+
+        dist_card.add_row(
+            "距離 (pt)",
+            ScrubLabel("目盛", self.tick_pad_spin),
+            self.tick_pad_spin,
+            ScrubLabel("タイトル", self.axis_label_pad_spin),
+            self.axis_label_pad_spin,
+            label_width=68,
+        )
+
+        self.minor_unit_edit = OptionalFloatEdit("自動")
+        self.minor_unit_edit.value_committed.connect(self._on_detail_style_changed)
+        dist_card.add_row("副目盛間隔", self.minor_unit_edit, label_width=68)
+        body_layout.addWidget(dist_card)
+
+        # Card 2: Grid detail styles
+        grid_card = SectionCard("グリッド詳細")
+        self.major_grid_check = QCheckBox("表示")
+        self.major_grid_color_btn = ColorSwatchButton("#D8DEE8")
+        self.major_grid_style_combo = _make_line_style_combo()
+        self.major_grid_width_spin = NoWheelDoubleSpinBox()
+        self.major_grid_width_spin.setRange(0.1, 6.0)
+        self.major_grid_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.major_grid_width_spin.setDecimals(1)
+        self.major_grid_width_spin.setFixedWidth(64)
+        self.major_grid_check.toggled.connect(self._on_grid_changed)
+        self.major_grid_color_btn.color_changed.connect(lambda _c: self._on_grid_changed())
+        self.major_grid_style_combo.currentIndexChanged.connect(self._on_grid_changed)
+        self.major_grid_width_spin.valueChanged.connect(self._on_grid_changed)
+        grid_card.add_row(
+            "主グリッド",
+            self.major_grid_check,
+            self.major_grid_color_btn,
+            self.major_grid_style_combo,
+            ScrubLabel("太さ", self.major_grid_width_spin),
+            self.major_grid_width_spin,
+            label_width=68,
+        )
+
+        self.minor_grid_check = QCheckBox("表示")
+        self.minor_grid_color_btn = ColorSwatchButton("#EDF1F7")
+        self.minor_grid_style_combo = _make_line_style_combo()
+        self.minor_grid_width_spin = NoWheelDoubleSpinBox()
+        self.minor_grid_width_spin.setRange(0.1, 6.0)
+        self.minor_grid_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.minor_grid_width_spin.setDecimals(1)
+        self.minor_grid_width_spin.setFixedWidth(64)
+        self.minor_grid_check.toggled.connect(self._on_grid_changed)
+        self.minor_grid_color_btn.color_changed.connect(lambda _c: self._on_grid_changed())
+        self.minor_grid_style_combo.currentIndexChanged.connect(self._on_grid_changed)
+        self.minor_grid_width_spin.valueChanged.connect(self._on_grid_changed)
+        grid_card.add_row(
+            "副グリッド",
+            self.minor_grid_check,
+            self.minor_grid_color_btn,
+            self.minor_grid_style_combo,
+            ScrubLabel("太さ", self.minor_grid_width_spin),
+            self.minor_grid_width_spin,
+            label_width=68,
+        )
+        body_layout.addWidget(grid_card)
+
+        # Card 3: Axis line, tick line, text colors
+        line_card = SectionCard("軸線・目盛線・文字色")
+        self.axis_line_style_combo = _make_line_style_combo()
+        self.axis_line_style_combo.currentIndexChanged.connect(self._on_detail_style_changed)
+        line_card.add_row("軸線種", self.axis_line_style_combo, label_width=68)
+
+        self.tick_line_color_btn = ColorSwatchButton("#334155")
+        self.tick_line_color_btn.color_changed.connect(lambda _c: self._on_detail_style_changed())
+        self.tick_line_width_spin = NoWheelDoubleSpinBox()
+        self.tick_line_width_spin.setRange(0.1, 6.0)
+        self.tick_line_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.tick_line_width_spin.setDecimals(1)
+        self.tick_line_width_spin.setFixedWidth(68)
+        self.tick_line_width_spin.valueChanged.connect(self._on_detail_style_changed)
+        line_card.add_row(
+            "目盛線",
+            self.tick_line_color_btn,
+            ScrubLabel("太さ", self.tick_line_width_spin),
+            self.tick_line_width_spin,
+            label_width=68,
+        )
+
+        self.tick_label_color_btn = ColorSwatchButton("#334155")
+        self.axis_label_color_btn = ColorSwatchButton("#172033")
+        self.tick_label_color_btn.color_changed.connect(lambda _c: self._on_detail_style_changed())
+        self.axis_label_color_btn.color_changed.connect(lambda _c: self._on_detail_style_changed())
+        line_card.add_row(
+            "文字色",
+            QLabel("目盛"),
+            self.tick_label_color_btn,
+            QLabel("タイトル"),
+            self.axis_label_color_btn,
+            label_width=68,
+        )
+        body_layout.addWidget(line_card)
+        body_layout.addStretch(1)
+
+        # Footer row
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(6)
+        self.copy_axis_style_btn = QPushButton("他の軸にもコピー")
+        self.copy_axis_style_btn.setObjectName("subtleChip")
+        self.copy_axis_style_btn.clicked.connect(self._on_copy_style_to_all)
+        self.close_btn = QPushButton("閉じる")
+        self.close_btn.setObjectName("subtleChip")
+        self.close_btn.clicked.connect(self.hide)
+        footer.addWidget(self.copy_axis_style_btn)
+        footer.addStretch(1)
+        footer.addWidget(self.close_btn)
+        root.addLayout(footer)
+
+    def current_axis_key(self) -> str:
+        return self._axis_key
+
+    def select_axis(self, axis_key: str) -> None:
+        if self._chart is not None and self._chart.axis_settings(axis_key) is None:
+            axis_key = "x_primary" if axis_key.startswith("x") else "y_primary"
+        self._axis_key = axis_key
+        self._syncing = True
+        try:
+            self.axis_seg.set_current(axis_key)
+        finally:
+            self._syncing = False
+        self.populate(self._chart, axis_key)
+
+    def _current_axis(self) -> AxisSettings | None:
+        if self._chart is None:
+            return None
+        return self._chart.axis_settings(self._axis_key)
+
+    def populate(self, chart: ChartModel | None, axis_key: str | None = None) -> None:
+        self._chart = chart
+        if axis_key is not None:
+            self._axis_key = axis_key
+        self.setEnabled(chart is not None)
+        if chart is None:
+            self.refresh_resolved_auto_values()
+            return
+        if chart.axis_settings(self._axis_key) is None:
+            self._axis_key = "y_primary"
+        axis = chart.axis_settings(self._axis_key)
+        if axis is None:
+            return
+        self._syncing = True
+        try:
+            self.axis_seg.set_item_enabled("x_secondary", chart.x_secondary_axis is not None)
+            self.axis_seg.set_item_enabled("y_secondary", chart.y_secondary_axis is not None)
+            self.axis_seg.set_current(self._axis_key)
+
+            self.tick_pad_spin.setValue(float(axis.tick_label_pad))
+            self.axis_label_pad_spin.setValue(float(axis.axis_label_pad))
+            self.minor_unit_edit.set_value(axis.minor_unit)
+
+            self.major_grid_check.setChecked(axis.major_grid)
+            self.major_grid_color_btn.set_color(axis.major_grid_color)
+            maj_style_idx = self.major_grid_style_combo.findData(axis.major_grid_style)
+            self.major_grid_style_combo.setCurrentIndex(max(maj_style_idx, 0))
+            self.major_grid_width_spin.setValue(float(axis.major_grid_width))
+
+            self.minor_grid_check.setChecked(axis.minor_grid)
+            self.minor_grid_color_btn.set_color(axis.minor_grid_color)
+            min_style_idx = self.minor_grid_style_combo.findData(axis.minor_grid_style)
+            self.minor_grid_style_combo.setCurrentIndex(max(min_style_idx, 0))
+            self.minor_grid_width_spin.setValue(float(axis.minor_grid_width))
+
+            axis_style_idx = self.axis_line_style_combo.findData(axis.axis_line_style)
+            self.axis_line_style_combo.setCurrentIndex(max(axis_style_idx, 0))
+            self.tick_line_color_btn.set_color(axis.tick_line_color)
+            self.tick_line_width_spin.setValue(float(axis.tick_line_width))
+            self.tick_label_color_btn.set_color(axis.tick_label_color)
+            self.axis_label_color_btn.set_color(axis.axis_label_color)
+        finally:
+            self._syncing = False
+        self.refresh_resolved_auto_values()
+
+    def refresh_resolved_auto_values(self) -> None:
+        if self._chart is None:
+            self.minor_unit_edit.set_auto_value(None)
+            return
+        intervals = (
+            self._intervals_provider(self._axis_key)
+            if self._intervals_provider is not None
+            else None
+        )
+        minor = intervals[1] if intervals is not None and len(intervals) > 1 else None
+        self.minor_unit_edit.set_auto_value(minor)
+
+    def sync_tick_label_pad(self, axis_key: str, pad_pt: float) -> None:
+        """Update the tick-label distance spinbox live without emitting edits."""
+
+        if axis_key != self._axis_key:
+            return
+        self._syncing = True
+        try:
+            self.tick_pad_spin.setValue(float(pad_pt))
+        finally:
+            self._syncing = False
+
+    def sync_axis_label_pad(self, axis_key: str, pad_pt: float) -> None:
+        """Update the axis-title distance spinbox live without emitting edits."""
+
+        if axis_key != self._axis_key:
+            return
+        self._syncing = True
+        try:
+            self.axis_label_pad_spin.setValue(float(pad_pt))
+        finally:
+            self._syncing = False
+
+    def present_near(self, anchor: QWidget | None) -> None:
+        """Show the non-modal tool window near the upper-right of the canvas."""
+
+        if not self._positioned_once and anchor is not None:
+            screen = anchor.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+            target_w = max(390, self.minimumWidth())
+            max_h = int(avail.height() * 0.78) if avail is not None else 560
+            target_h = max(300, min(self.sizeHint().height(), max_h))
+            self.resize(target_w, target_h)
+            frame = anchor.frameGeometry()
+            x = frame.right() - target_w - 370
+            y = frame.top() + 90
+            if avail is not None:
+                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
+                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
+            self.move(QPoint(x, y))
+            self._positioned_once = True
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_axis_switched(self, axis_key: str) -> None:
+        if self._syncing:
+            return
+        self._axis_key = axis_key
+        self.populate(self._chart, axis_key)
+        self.axis_selected.emit(axis_key)
+
+    def _on_distance_changed(self) -> None:
+        if self._syncing:
+            return
+        axis = self._current_axis()
+        if axis is None:
+            return
+        axis.tick_label_pad = float(self.tick_pad_spin.value())
+        axis.axis_label_pad = float(self.axis_label_pad_spin.value())
+        self.chart_edited.emit("軸の距離を変更")
+
+    def _on_grid_changed(self) -> None:
+        if self._syncing:
+            return
+        axis = self._current_axis()
+        if axis is None:
+            return
+        axis.major_grid = self.major_grid_check.isChecked()
+        axis.minor_grid = self.minor_grid_check.isChecked()
+        axis.major_grid_color = self.major_grid_color_btn.color()
+        axis.major_grid_style = str(self.major_grid_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        axis.major_grid_width = float(self.major_grid_width_spin.value())
+        axis.minor_grid_color = self.minor_grid_color_btn.color()
+        axis.minor_grid_style = str(self.minor_grid_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        axis.minor_grid_width = float(self.minor_grid_width_spin.value())
+        self.chart_edited.emit("グリッド詳細を変更")
+
+    def _on_detail_style_changed(self) -> None:
+        if self._syncing:
+            return
+        axis = self._current_axis()
+        if axis is None:
+            return
+        axis.axis_line_style = str(self.axis_line_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        axis.tick_line_color = self.tick_line_color_btn.color()
+        axis.tick_line_width = float(self.tick_line_width_spin.value())
+        axis.tick_label_color = self.tick_label_color_btn.color()
+        axis.axis_label_color = self.axis_label_color_btn.color()
+        axis.minor_unit = self.minor_unit_edit.parsed_value()
+        self.chart_edited.emit("軸の詳細スタイルを変更")
 
     def _on_copy_style_to_all(self) -> None:
         if self._chart is None:

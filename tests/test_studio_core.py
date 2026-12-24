@@ -19,6 +19,7 @@ if str(SRC) not in sys.path:
 import numpy as np
 from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
+from matplotlib.text import Text
 from PySide6.QtCore import QByteArray, QEvent, QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import (
@@ -1362,6 +1363,34 @@ def create_plugin():
                 self.assertAlmostEqual(s2.left, 0.1, places=4)
                 self.assertAlmostEqual(s2.top, 1.05, places=4)
                 self.assertEqual(s2.width_px, 140)
+                self.assertEqual(s2.rotation_degrees, 0)
+
+                # Explicit rotation updates even when preserve_geometry_if_exists=True
+                s3 = window.plugin_host.upsert_external_svg(
+                    "demo_key",
+                    "Watermark v3",
+                    svg_b,
+                    rotation_degrees=90,
+                    preserve_geometry_if_exists=True,
+                )
+                self.assertIsNotNone(s3)
+                assert s3 is not None
+                self.assertEqual(s3.rotation_degrees, 90)
+                self.assertEqual(s3.coordinate_target, "plot")
+                self.assertAlmostEqual(s3.left, 0.1, places=4)
+                self.assertAlmostEqual(s3.top, 1.05, places=4)
+                self.assertEqual(s3.width_px, 140)
+
+                s4 = window.plugin_host.upsert_external_svg(
+                    "demo_key",
+                    "Watermark v4",
+                    svg_b,
+                    rotation_degrees=0,
+                    preserve_geometry_if_exists=True,
+                )
+                self.assertIsNotNone(s4)
+                assert s4 is not None
+                self.assertEqual(s4.rotation_degrees, 0)
 
                 # Plugin config persistence roundtrip
                 self.assertTrue(
@@ -1426,6 +1455,696 @@ def create_plugin():
                 self.assertEqual(len(window._documents), 0)
                 self.assertFalse(window.tab_strip_bar.isVisible())
                 self.assertEqual(window.stage_stack.currentIndex(), 0)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_axis_tick_and_title_pad_controls(self) -> None:
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sample_dir / "test_secondary_x_only.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                doc.chart.x_axis.label = "Time [s]"
+                doc.chart.x_axis.axis_label_visible = True
+                window.axis_panel.select_axis("x_primary")
+                window._redraw_active_canvas()
+
+                # Axis sidebar stays clean without secondary pad/detail clutter
+                self.assertFalse(hasattr(window.axis_panel, "tick_pad_spin"))
+                self.assertFalse(hasattr(window.axis_panel, "detail_card"))
+
+                # Open non-modal floating detail tool window
+                window.axis_panel.detail_style_btn.click()
+                app.processEvents()
+                dlg = window.axis_detail_dialog
+                self.assertFalse(dlg.isModal())
+                self.assertTrue(dlg.isVisible())
+                self.assertEqual(dlg.current_axis_key(), "x_primary")
+
+                self.assertAlmostEqual(
+                    dlg.tick_pad_spin.value(),
+                    float(doc.chart.x_axis.tick_label_pad),
+                    places=2,
+                )
+                self.assertAlmostEqual(
+                    dlg.axis_label_pad_spin.value(),
+                    float(doc.chart.x_axis.axis_label_pad),
+                    places=2,
+                )
+                base_b = window.canvas.measure_required_margins_px(doc.chart)[3]
+
+                dlg.tick_pad_spin.setValue(16.0)
+                dlg.axis_label_pad_spin.setValue(20.0)
+                window._flush_pending_redraw()
+
+                self.assertAlmostEqual(doc.chart.x_axis.tick_label_pad, 16.0, places=2)
+                self.assertAlmostEqual(doc.chart.x_axis.axis_label_pad, 20.0, places=2)
+                self.assertAlmostEqual(window.canvas.axes.xaxis.labelpad, 20.0, places=2)
+                new_b = window.canvas.measure_required_margins_px(doc.chart)[3]
+                self.assertGreater(new_b, base_b)
+
+                # Copy style to all axes includes pad values
+                dlg._on_copy_style_to_all()
+                self.assertAlmostEqual(doc.chart.y_axis.tick_label_pad, 16.0, places=2)
+                self.assertAlmostEqual(doc.chart.y_axis.axis_label_pad, 20.0, places=2)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_manual_drag_syncs_axis_title_and_tick_pad(self) -> None:
+        from types import SimpleNamespace
+
+        app = ensure_qapp()
+        sample = ROOT / "tests" / "data" / "test_secondary_x_only.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                dlg = window.axis_detail_dialog
+                doc.chart.x_axis.label = "Time [s]"
+                doc.chart.x_axis.axis_label_visible = True
+                doc.chart.y_axis.label = "Value"
+                doc.chart.y_axis.axis_label_visible = True
+                window._redraw_active_canvas()
+                canvas = window.canvas
+                canvas.draw()
+
+                # --- X primary axis title drag (with detail dialog closed!) ---
+                self.assertFalse(dlg.isVisible())
+                window.axis_panel.select_axis("x_primary")
+                dlg.select_axis("x_primary")
+                orig_x_pad = float(doc.chart.x_axis.axis_label_pad)
+                orig_x_pos = doc.chart.x_axis.axis_label_position
+                x_title_id = next(
+                    aid
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("axis_title", "x_primary")
+                )
+                x_title_artist = canvas._artists[x_title_id]
+                x_bbox = x_title_artist.get_window_extent(renderer=canvas.get_renderer())
+                start_x = float((x_bbox.x0 + x_bbox.x1) * 0.5)
+                start_y = float((x_bbox.y0 + x_bbox.y1) * 0.5)
+                delta_px = 12.0 * float(canvas.figure.dpi) / 72.0
+
+                seen_live_pads: list[float] = []
+                seen_pills: list[str] = []
+                canvas.drag_moved.connect(
+                    lambda tt, tk, _l, _t: (
+                        seen_live_pads.append(dlg.axis_label_pad_spin.value()),
+                        seen_pills.append(window.selection_pill.text()),
+                    )
+                    if (tt, tk) == ("axis_title", "x_primary")
+                    else None
+                )
+                canvas._begin_drag(
+                    SimpleNamespace(x=start_x, y=start_y, button=1),
+                    x_title_id,
+                    x_title_artist,
+                    "axis_title",
+                    "x_primary",
+                )
+                canvas._continue_drag(
+                    SimpleNamespace(x=start_x, y=start_y - delta_px, button=1)
+                )
+                self.assertTrue(seen_live_pads)
+                self.assertAlmostEqual(seen_live_pads[-1], orig_x_pad + 12.0, delta=0.6)
+                self.assertIn("pt", seen_pills[-1])
+                canvas._on_button_release(
+                    SimpleNamespace(x=start_x, y=start_y - delta_px, button=1)
+                )
+                self.assertAlmostEqual(
+                    doc.chart.x_axis.axis_label_pad,
+                    orig_x_pad + 12.0,
+                    delta=0.6,
+                )
+                self.assertAlmostEqual(
+                    dlg.axis_label_pad_spin.value(),
+                    doc.chart.x_axis.axis_label_pad,
+                    places=2,
+                )
+                dragged_left, dragged_top = canvas._axis_title_artist_left_top(
+                    "x_primary", x_title_artist
+                )
+                window._redraw_active_canvas()
+                canvas.draw()
+                after_id = next(
+                    aid
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("axis_title", "x_primary")
+                )
+                after_left, after_top = canvas._axis_title_artist_left_top(
+                    "x_primary", canvas._artists[after_id]
+                )
+                self.assertAlmostEqual(after_left, dragged_left, delta=0.015)
+                self.assertAlmostEqual(after_top, dragged_top, delta=0.015)
+
+                # Subsequent numeric adjustment moves smoothly further outward
+                bumped_pad = doc.chart.x_axis.axis_label_pad + 6.0
+                dlg.axis_label_pad_spin.setValue(bumped_pad)
+                window._flush_pending_redraw()
+                canvas.draw()
+                bumped_id = next(
+                    aid
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("axis_title", "x_primary")
+                )
+                _bl, bumped_top = canvas._axis_title_artist_left_top(
+                    "x_primary", canvas._artists[bumped_id]
+                )
+                self.assertGreater(bumped_top, after_top)
+
+                # Undo numeric bump and Undo drag
+                window.undo()
+                window.undo()
+                self.assertAlmostEqual(doc.chart.x_axis.axis_label_pad, orig_x_pad, places=2)
+                self.assertEqual(doc.chart.x_axis.axis_label_position, orig_x_pos)
+
+                # --- Y primary axis title drag (outward = left) ---
+                window._redraw_active_canvas()
+                canvas.draw()
+                window.axis_panel.select_axis("y_primary")
+                dlg.select_axis("y_primary")
+                orig_y_pad = float(doc.chart.y_axis.axis_label_pad)
+                y_title_id = next(
+                    aid
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("axis_title", "y_primary")
+                )
+                y_title_artist = canvas._artists[y_title_id]
+                y_bbox = y_title_artist.get_window_extent(renderer=canvas.get_renderer())
+                y_sx = float((y_bbox.x0 + y_bbox.x1) * 0.5)
+                y_sy = float((y_bbox.y0 + y_bbox.y1) * 0.5)
+                y_delta_px = 10.0 * float(canvas.figure.dpi) / 72.0
+                canvas._begin_drag(
+                    SimpleNamespace(x=y_sx, y=y_sy, button=1),
+                    y_title_id,
+                    y_title_artist,
+                    "axis_title",
+                    "y_primary",
+                )
+                canvas._continue_drag(
+                    SimpleNamespace(x=y_sx - y_delta_px, y=y_sy, button=1)
+                )
+                canvas._on_button_release(
+                    SimpleNamespace(x=y_sx - y_delta_px, y=y_sy, button=1)
+                )
+                self.assertAlmostEqual(
+                    doc.chart.y_axis.axis_label_pad,
+                    orig_y_pad + 10.0,
+                    delta=0.6,
+                )
+                self.assertAlmostEqual(
+                    dlg.axis_label_pad_spin.value(),
+                    doc.chart.y_axis.axis_label_pad,
+                    places=2,
+                )
+
+                # --- Tick label drag eligibility (Text only, not Line2D) ---
+                x_tick_text_id, x_tick_text = next(
+                    (aid, canvas._artists[aid])
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("tick", "x_primary")
+                    and isinstance(canvas._artists[aid], Text)
+                    and canvas._artists[aid].get_visible()
+                )
+                x_tick_line = next(
+                    canvas._artists[aid]
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("tick", "x_primary")
+                    and isinstance(canvas._artists[aid], Line2D)
+                )
+                self.assertTrue(canvas._is_select_then_drag_target("tick", x_tick_text))
+                self.assertFalse(canvas._is_select_then_drag_target("tick", x_tick_line))
+
+                # --- X primary tick label drag (downward = outward) ---
+                window.axis_panel.select_axis("x_primary")
+                dlg.select_axis("x_primary")
+                orig_x_tick_pad = float(doc.chart.x_axis.tick_label_pad)
+                tx_bbox = x_tick_text.get_window_extent(renderer=canvas.get_renderer())
+                tx_sx = float((tx_bbox.x0 + tx_bbox.x1) * 0.5)
+                tx_sy = float((tx_bbox.y0 + tx_bbox.y1) * 0.5)
+                t_delta_px = 10.0 * float(canvas.figure.dpi) / 72.0
+                canvas._begin_drag(
+                    SimpleNamespace(x=tx_sx, y=tx_sy, button=1),
+                    x_tick_text_id,
+                    x_tick_text,
+                    "tick",
+                    "x_primary",
+                )
+                canvas._continue_drag(
+                    SimpleNamespace(x=tx_sx, y=tx_sy - t_delta_px, button=1)
+                )
+                self.assertAlmostEqual(
+                    dlg.tick_pad_spin.value(),
+                    orig_x_tick_pad + 10.0,
+                    delta=0.6,
+                )
+                self.assertIn("pt", window.selection_pill.text())
+                canvas._on_button_release(
+                    SimpleNamespace(x=tx_sx, y=tx_sy - t_delta_px, button=1)
+                )
+                self.assertAlmostEqual(
+                    doc.chart.x_axis.tick_label_pad,
+                    orig_x_tick_pad + 10.0,
+                    delta=0.6,
+                )
+                self.assertAlmostEqual(
+                    dlg.tick_pad_spin.value(),
+                    doc.chart.x_axis.tick_label_pad,
+                    places=2,
+                )
+                window.undo()
+                self.assertAlmostEqual(
+                    doc.chart.x_axis.tick_label_pad,
+                    orig_x_tick_pad,
+                    places=2,
+                )
+
+                # --- Y primary tick label drag (left = outward) ---
+                window._redraw_active_canvas()
+                canvas.draw()
+                window.axis_panel.select_axis("y_primary")
+                dlg.select_axis("y_primary")
+                orig_y_tick_pad = float(doc.chart.y_axis.tick_label_pad)
+                y_tick_text_id, y_tick_text = next(
+                    (aid, canvas._artists[aid])
+                    for aid, tgt in canvas.pick_targets.items()
+                    if tgt == ("tick", "y_primary")
+                    and isinstance(canvas._artists[aid], Text)
+                    and canvas._artists[aid].get_visible()
+                )
+                ty_bbox = y_tick_text.get_window_extent(renderer=canvas.get_renderer())
+                ty_sx = float((ty_bbox.x0 + ty_bbox.x1) * 0.5)
+                ty_sy = float((ty_bbox.y0 + ty_bbox.y1) * 0.5)
+                canvas._begin_drag(
+                    SimpleNamespace(x=ty_sx, y=ty_sy, button=1),
+                    y_tick_text_id,
+                    y_tick_text,
+                    "tick",
+                    "y_primary",
+                )
+                canvas._continue_drag(
+                    SimpleNamespace(x=ty_sx - t_delta_px, y=ty_sy, button=1)
+                )
+                canvas._on_button_release(
+                    SimpleNamespace(x=ty_sx - t_delta_px, y=ty_sy, button=1)
+                )
+                self.assertAlmostEqual(
+                    doc.chart.y_axis.tick_label_pad,
+                    orig_y_tick_pad + 10.0,
+                    delta=0.6,
+                )
+                self.assertAlmostEqual(
+                    dlg.tick_pad_spin.value(),
+                    doc.chart.y_axis.tick_label_pad,
+                    places=2,
+                )
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_axis_detail_floating_window_controls(self) -> None:
+        app = ensure_qapp()
+        sample = ROOT / "tests" / "data" / "test_secondary_x_only.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                panel = window.axis_panel
+                dlg = window.axis_detail_dialog
+                doc.chart.y_axis.major_grid = False
+                doc.chart.y_axis.minor_grid = False
+                panel.select_axis("y_primary")
+                app.processEvents()
+
+                # Sidebar stays uncluttered; floating tool window starts hidden
+                self.assertFalse(hasattr(panel, "major_grid_detail_row"))
+                self.assertFalse(hasattr(panel, "detail_card"))
+                self.assertFalse(dlg.isVisible())
+
+                # Opening via double-click opens non-modal dialog on matching axis
+                window._on_canvas_property_requested("y_primary grid", "grid", "y_primary")
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+                self.assertEqual(dlg.current_axis_key(), "y_primary")
+
+                # Two-way axis switcher sync & stable sidebar height across X/Y
+                y_height = panel.sizeHint().height()
+                self.assertFalse(panel.axis_mode_widget.isHidden())
+                self.assertFalse(panel.coord_mode_combo.isEnabled())
+                self.assertEqual(panel.coord_mode_combo.currentData(), "value")
+                dlg._on_axis_switched("x_primary")
+                self.assertEqual(panel.current_axis_key(), "x_primary")
+                self.assertFalse(panel.axis_mode_widget.isHidden())
+                self.assertTrue(panel.coord_mode_combo.isEnabled())
+                self.assertEqual(panel.sizeHint().height(), y_height)
+                panel._on_axis_switched("y_primary")
+                self.assertEqual(dlg.current_axis_key(), "y_primary")
+                self.assertFalse(panel.coord_mode_combo.isEnabled())
+                self.assertEqual(panel.sizeHint().height(), y_height)
+
+                # Grid controls in dialog sync back to sidebar checkboxes
+                dlg.major_grid_check.setChecked(True)
+                dlg.major_grid_color_btn.set_color("#94A3B8")
+                dlg.major_grid_style_combo.setCurrentIndex(
+                    dlg.major_grid_style_combo.findData("dashed")
+                )
+                dlg.major_grid_width_spin.setValue(1.6)
+                dlg.major_grid_color_btn.color_changed.emit("#94A3B8")
+                window._flush_pending_redraw()
+                self.assertTrue(panel.major_grid_check.isChecked())
+                self.assertEqual(doc.chart.y_axis.major_grid_color, "#94A3B8")
+                self.assertEqual(doc.chart.y_axis.major_grid_style, "dashed")
+                self.assertAlmostEqual(doc.chart.y_axis.major_grid_width, 1.6, places=2)
+
+                dlg.minor_grid_check.setChecked(True)
+                dlg.minor_grid_color_btn.set_color("#CBD5E1")
+                dlg.minor_grid_style_combo.setCurrentIndex(
+                    dlg.minor_grid_style_combo.findData("dotted")
+                )
+                dlg.minor_grid_width_spin.setValue(0.6)
+                dlg.minor_grid_color_btn.color_changed.emit("#CBD5E1")
+                window._flush_pending_redraw()
+                self.assertTrue(panel.minor_grid_check.isChecked())
+                self.assertEqual(doc.chart.y_axis.minor_grid_color, "#CBD5E1")
+                self.assertEqual(doc.chart.y_axis.minor_grid_style, "dotted")
+                self.assertAlmostEqual(doc.chart.y_axis.minor_grid_width, 0.6, places=2)
+
+                # Axis line style, tick line, text colors, minor unit
+                dlg.axis_line_style_combo.setCurrentIndex(
+                    dlg.axis_line_style_combo.findData("dashed")
+                )
+                dlg.tick_line_color_btn.set_color("#DC2626")
+                dlg.tick_line_width_spin.setValue(1.4)
+                dlg.tick_label_color_btn.set_color("#1D4ED8")
+                dlg.axis_label_color_btn.set_color("#047857")
+                dlg.minor_unit_edit.setText("10")
+                dlg.minor_unit_edit.value_committed.emit(10.0)
+                dlg.tick_line_color_btn.color_changed.emit("#DC2626")
+                dlg.tick_label_color_btn.color_changed.emit("#1D4ED8")
+                dlg.axis_label_color_btn.color_changed.emit("#047857")
+                window._flush_pending_redraw()
+
+                self.assertEqual(doc.chart.y_axis.axis_line_style, "dashed")
+                self.assertEqual(doc.chart.y_axis.tick_line_color, "#DC2626")
+                self.assertAlmostEqual(doc.chart.y_axis.tick_line_width, 1.4, places=2)
+                self.assertEqual(doc.chart.y_axis.tick_label_color, "#1D4ED8")
+                self.assertEqual(doc.chart.y_axis.axis_label_color, "#047857")
+                self.assertAlmostEqual(doc.chart.y_axis.minor_unit or 0.0, 10.0, places=2)
+
+                # Changing axis width or grid width must NOT clobber custom tick_line_color
+                panel.axis_width_spin.setValue(1.8)
+                dlg.major_grid_width_spin.setValue(1.2)
+                self.assertEqual(doc.chart.y_axis.tick_line_color, "#DC2626")
+
+                # Copy style to all axes carries grid and detail fields
+                dlg._on_copy_style_to_all()
+                self.assertEqual(doc.chart.x_axis.major_grid_style, "dashed")
+                self.assertAlmostEqual(doc.chart.x_axis.major_grid_width, 1.2, places=2)
+                self.assertEqual(doc.chart.x_axis.minor_grid_style, "dotted")
+                self.assertEqual(doc.chart.x_axis.axis_line_style, "dashed")
+                self.assertEqual(doc.chart.x_axis.tick_line_color, "#DC2626")
+
+                # Recipe capture / apply round-trips grid & axis line styles
+                recipe = capture_recipe_from_chart(doc.chart, "詳細テスト")
+                doc.chart.x_axis.major_grid_style = "solid"
+                doc.chart.x_axis.major_grid_width = 0.8
+                doc.chart.x_axis.minor_grid_color = "#FFFFFF"
+                doc.chart.x_axis.minor_grid_style = "solid"
+                doc.chart.x_axis.minor_grid_width = 0.5
+                doc.chart.x_axis.axis_line_style = "solid"
+                apply_recipe_to_chart(doc.chart, recipe)
+                self.assertEqual(doc.chart.x_axis.major_grid_style, "dashed")
+                self.assertAlmostEqual(doc.chart.x_axis.major_grid_width, 1.2, places=2)
+                self.assertEqual(doc.chart.x_axis.minor_grid_color, "#CBD5E1")
+                self.assertEqual(doc.chart.x_axis.minor_grid_style, "dotted")
+                self.assertAlmostEqual(doc.chart.x_axis.minor_grid_width, 0.6, places=2)
+                self.assertEqual(doc.chart.x_axis.axis_line_style, "dashed")
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_series_detail_floating_window_controls(self) -> None:
+        app = ensure_qapp()
+        sample = ROOT / "tests" / "data" / "test_all_series_secondary_axes.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                self.assertGreaterEqual(len(doc.chart.series), 2)
+                first_s, second_s = doc.chart.series[0], doc.chart.series[1]
+                panel = window.series_panel
+                dlg = window.series_detail_dialog
+
+                # Starts hidden and non-modal
+                self.assertFalse(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+
+                # Opens via sidebar button on active series
+                panel.detail_style_btn.click()
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertEqual(dlg.current_series_key(), first_s.key)
+
+                # Opens/switches via double-click on second series
+                window._on_canvas_property_requested(second_s.name, "series", second_s.key)
+                self.assertEqual(dlg.current_series_key(), second_s.key)
+                self.assertEqual(panel.current_series_key(), second_s.key)
+
+                # Two-way series selection sync
+                dlg.series_combo.setCurrentIndex(dlg.series_combo.findData(first_s.key))
+                self.assertEqual(panel.current_series_key(), first_s.key)
+                panel.series_list.setCurrentRow(1)
+                self.assertEqual(dlg.current_series_key(), second_s.key)
+
+                # Edit appearance & ordering controls
+                dlg.opacity_spin.setValue(65)
+                dlg.marker_edge_width_spin.setValue(2.2)
+                dlg.layer_seg.set_current("front")
+                dlg._on_layer_changed("front")
+                dlg.plot_order_spin.setValue(5)
+                dlg.legend_order_spin.setValue(3)
+                self.assertAlmostEqual(second_s.opacity, 0.65, places=2)
+                self.assertAlmostEqual(second_s.marker_line_width, 2.2, places=2)
+                self.assertEqual(second_s.layer, "front")
+                self.assertEqual(second_s.plot_order, 5)
+                self.assertEqual(second_s.legend_order, 3)
+
+                # Edit data label controls (syncs checkbox back to sidebar)
+                dlg.data_labels_check.setChecked(True)
+                dlg.data_label_content_combo.setCurrentIndex(
+                    dlg.data_label_content_combo.findData("xy")
+                )
+                dlg.data_label_pos_combo.setCurrentIndex(
+                    dlg.data_label_pos_combo.findData("below")
+                )
+                dlg.data_label_color_btn.set_color("#DC2626")
+                dlg.data_label_size_spin.setValue(11.5)
+                dlg.data_label_color_btn.color_changed.emit("#DC2626")
+                self.assertTrue(panel.data_labels_check.isChecked())
+                self.assertEqual(second_s.data_label_content, "xy")
+                self.assertEqual(second_s.data_label_position, "below")
+                self.assertEqual(second_s.data_label_color, "#DC2626")
+                self.assertAlmostEqual(second_s.data_label_size, 11.5, places=2)
+
+                # Edit callout label controls (0 -> None auto, 2 -> 2)
+                dlg.callout_vis_check.setChecked(True)
+                dlg.callout_point_spin.setValue(0)
+                self.assertIsNone(second_s.callout_label_point_index)
+                dlg.callout_point_spin.setValue(2)
+                dlg.callout_pos_combo.setCurrentIndex(
+                    dlg.callout_pos_combo.findData("above")
+                )
+                dlg.callout_color_btn.set_color("#047857")
+                dlg.callout_size_spin.setValue(10.5)
+                dlg.callout_color_btn.color_changed.emit("#047857")
+                window._flush_pending_redraw()
+                self.assertTrue(second_s.callout_label_visible)
+                self.assertEqual(second_s.callout_label_point_index, 2)
+                self.assertEqual(second_s.callout_label_position, "above")
+                self.assertEqual(second_s.callout_label_color, "#047857")
+                self.assertAlmostEqual(second_s.callout_label_size, 10.5, places=2)
+
+                # Undo reverts last edit (re-read doc.chart.series[1] since undo replaces chart)
+                window.undo()
+                second_s = doc.chart.series[1]
+                self.assertNotAlmostEqual(second_s.callout_label_size, 10.5, places=2)
+
+                # Unify marker edge width across all series
+                dlg.marker_edge_width_spin.setValue(1.9)
+                dlg.unify_marker_edge_btn.click()
+                for s in doc.chart.series:
+                    self.assertAlmostEqual(s.marker_line_width, 1.9, places=2)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_legend_detail_and_matrix_table_window_controls(self) -> None:
+        app = ensure_qapp()
+        sample = ROOT / "tests" / "data" / "test_all_series_secondary_axes.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                panel = window.legend_panel
+                dlg = window.legend_detail_dialog
+
+                # Starts hidden and non-modal
+                self.assertFalse(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+
+                # Open via sidebar buttons and double-click targets
+                panel.legend_detail_btn.click()
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertEqual(dlg.current_mode(), "legend")
+                self.assertLessEqual(dlg.minimumHeight(), 320)
+                self.assertLessEqual(dlg.height(), 560)
+                dlg.resize(dlg.width(), 340)
+                app.processEvents()
+                self.assertEqual(dlg.height(), 340)
+
+                panel.legend_table_btn.click()
+                self.assertEqual(dlg.current_mode(), "table")
+                window._on_canvas_property_requested("Legend", "legend", "")
+                self.assertEqual(dlg.current_mode(), "legend")
+                window._on_canvas_property_requested("Legend Table", "legend_table", "")
+                self.assertEqual(dlg.current_mode(), "table")
+
+                # --- Standard legend detail styling ---
+                dlg.set_mode("legend")
+                dlg.fill_vis_check.setChecked(True)
+                dlg.fill_color_btn.set_color("#FEF3C7")
+                dlg.fill_alpha_spin.setValue(80)
+                dlg.fill_color_btn.color_changed.emit("#FEF3C7")
+                dlg.border_vis_check.setChecked(True)
+                dlg.border_color_btn.set_color("#DC2626")
+                dlg.border_style_combo.setCurrentIndex(
+                    dlg.border_style_combo.findData("dashed")
+                )
+                dlg.border_width_spin.setValue(1.6)
+                dlg.border_color_btn.color_changed.emit("#DC2626")
+                dlg.text_color_btn.set_color("#1D4ED8")
+                dlg.text_color_btn.color_changed.emit("#1D4ED8")
+                dlg.legend_x_spin.setValue(60)
+                dlg.legend_y_spin.setValue(75)
+                window._flush_pending_redraw()
+
+                self.assertTrue(panel.border_vis_check.isChecked())
+                self.assertEqual(doc.chart.legend_fill_color, "#FEF3C7")
+                self.assertAlmostEqual(doc.chart.legend_fill_alpha, 0.8, places=2)
+                self.assertEqual(doc.chart.legend_border_color, "#DC2626")
+                self.assertEqual(doc.chart.legend_border_style, "dashed")
+                self.assertAlmostEqual(doc.chart.legend_border_width, 1.6, places=2)
+                self.assertEqual(doc.chart.legend_text_color, "#1D4ED8")
+                self.assertEqual(doc.chart.legend_position_mode, "manual")
+                self.assertAlmostEqual(doc.chart.legend_x, 0.60, places=2)
+                self.assertAlmostEqual(doc.chart.legend_y, 0.75, places=2)
+
+                # Recipe round-trip preserves detailed legend styling
+                recipe = capture_recipe_from_chart(doc.chart, "凡例テスト")
+                doc.chart.legend_fill_color = "#FFFFFF"
+                doc.chart.legend_fill_alpha = 1.0
+                doc.chart.legend_border_style = "solid"
+                doc.chart.legend_border_width = 1.0
+                doc.chart.legend_text_color = "#000000"
+                apply_recipe_to_chart(doc.chart, recipe)
+                self.assertEqual(doc.chart.legend_fill_color, "#FEF3C7")
+                self.assertAlmostEqual(doc.chart.legend_fill_alpha, 0.8, places=2)
+                self.assertEqual(doc.chart.legend_border_style, "dashed")
+                self.assertAlmostEqual(doc.chart.legend_border_width, 1.6, places=2)
+                self.assertEqual(doc.chart.legend_text_color, "#1D4ED8")
+
+                # Series legend visibility & order
+                self.assertGreaterEqual(dlg.series_order_list.count(), 2)
+                first_item = dlg.series_order_list.item(0)
+                first_key = first_item.data(Qt.ItemDataRole.UserRole)
+                second_key = dlg.series_order_list.item(1).data(Qt.ItemDataRole.UserRole)
+                first_item.setCheckState(Qt.CheckState.Unchecked)
+                first_s = next(s for s in doc.chart.series if s.key == first_key)
+                self.assertFalse(first_s.legend_visible)
+
+                dlg.series_order_list.setCurrentRow(0)
+                dlg.series_down_btn.click()
+                second_s = next(s for s in doc.chart.series if s.key == second_key)
+                first_s = next(s for s in doc.chart.series if s.key == first_key)
+                self.assertLess(second_s.legend_order, first_s.legend_order)
+                dlg.series_up_btn.click()
+                second_s = next(s for s in doc.chart.series if s.key == second_key)
+                first_s = next(s for s in doc.chart.series if s.key == first_key)
+                self.assertLess(first_s.legend_order, second_s.legend_order)
+
+                # --- Matrix Legend Table ---
+                dlg.set_mode("table")
+                dlg.table_vis_check.setChecked(True)
+                dlg.table_rows_spin.setValue(2)
+                dlg.table_cols_spin.setValue(2)
+                dlg.table_row_labels_edit.setText("25°C, 80°C")
+                dlg.table_row_labels_edit.editingFinished.emit()
+                dlg.table_col_labels_edit.setText("A, B")
+                dlg.table_col_labels_edit.editingFinished.emit()
+                dlg.table_auto_fill_btn.click()
+                dlg.table_cell_mode_combo.setCurrentIndex(
+                    dlg.table_cell_mode_combo.findData("marker")
+                )
+                dlg.table_cell_w_spin.setValue(64)
+                dlg.table_fill_check.setChecked(True)
+                dlg.table_border_check.setChecked(True)
+                dlg.table_grid_check.setChecked(True)
+                window._flush_pending_redraw()
+
+                table = doc.chart.legend_table
+                self.assertTrue(table.visible)
+                self.assertEqual(table.row_labels, ["25°C", "80°C"])
+                self.assertEqual(table.column_labels, ["A", "B"])
+                self.assertEqual(table.cells[0].mode, "marker")
+                self.assertEqual(table.cell_width_px, 64)
+                self.assertTrue(table.fill_visible)
+                self.assertGreater(table.fill_alpha, 0.0)
+                self.assertGreater(len(window.canvas._legend_table_artists), 0)
+
+                # Live drag sync helpers update spinboxes without emitting edits
+                undo_before = len(doc.undo_stack)
+                dlg.sync_legend_position(0.35, 0.42)
+                dlg.sync_legend_table_position(0.22, 0.68)
+                self.assertEqual(dlg.legend_x_spin.value(), 35)
+                self.assertEqual(dlg.legend_y_spin.value(), 42)
+                self.assertEqual(dlg.table_x_spin.value(), 22)
+                self.assertEqual(dlg.table_y_spin.value(), 68)
+                self.assertEqual(len(doc.undo_stack), undo_before)
+
+                # Undo reverts last legend table change
+                window.undo()
+                self.assertFalse(doc.chart.legend_table.grid_visible)
             finally:
                 window.close()
                 window.deleteLater()

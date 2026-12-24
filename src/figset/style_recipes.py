@@ -373,16 +373,24 @@ def capture_recipe_from_chart(
         "tick_label_size": float(ref_axis.tick_label_size),
         "legend_text_size": float(chart.legend_text_size),
         "axis_line_color": ref_axis.axis_line_color,
+        "axis_line_style": ref_axis.axis_line_style,
         "axis_line_width": float(ref_axis.axis_line_width),
         "tick_line_color": ref_axis.tick_line_color,
         "tick_line_width": float(ref_axis.tick_line_width),
         "tick_label_color": ref_axis.tick_label_color,
         "axis_label_color": ref_axis.axis_label_color,
+        "tick_label_pad": float(ref_axis.tick_label_pad),
+        "axis_label_pad": float(ref_axis.axis_label_pad),
         "major_tick_mark": ref_axis.major_tick_mark,
         "minor_tick_mark": ref_axis.minor_tick_mark,
         "major_grid": bool(ref_axis.major_grid),
         "minor_grid": bool(ref_axis.minor_grid),
         "major_grid_color": ref_axis.major_grid_color,
+        "major_grid_style": ref_axis.major_grid_style,
+        "major_grid_width": float(ref_axis.major_grid_width),
+        "minor_grid_color": ref_axis.minor_grid_color,
+        "minor_grid_style": ref_axis.minor_grid_style,
+        "minor_grid_width": float(ref_axis.minor_grid_width),
         "chart_fill_visible": bool(chart.chart_area.fill_visible),
         "chart_fill_color": chart.chart_area.fill_color,
         "plot_fill_visible": bool(chart.plot_area.fill_visible),
@@ -391,7 +399,13 @@ def capture_recipe_from_chart(
         "plot_border_color": chart.plot_area.border_color,
         "plot_border_width": float(chart.plot_area.border_width),
         "legend_fill_visible": bool(chart.legend_fill_visible),
+        "legend_fill_color": chart.legend_fill_color,
+        "legend_fill_alpha": float(chart.legend_fill_alpha),
         "legend_border_visible": bool(chart.legend_border_visible),
+        "legend_border_color": chart.legend_border_color,
+        "legend_border_style": chart.legend_border_style,
+        "legend_border_width": float(chart.legend_border_width),
+        "legend_text_color": chart.legend_text_color,
         "series_styles": series_styles,
         "plot_area_geometry": capture_plot_area_geometry_dict(
             chart,
@@ -419,6 +433,8 @@ def apply_recipe_to_chart(
     for axis in _iter_axes(chart):
         if "axis_line_color" in recipe:
             axis.axis_line_color = str(recipe["axis_line_color"])
+        if "axis_line_style" in recipe:
+            axis.axis_line_style = recipe["axis_line_style"]
         if "axis_line_width" in recipe:
             axis.axis_line_width = float(recipe["axis_line_width"])
         if "tick_line_color" in recipe:
@@ -429,6 +445,10 @@ def apply_recipe_to_chart(
             axis.tick_label_color = str(recipe["tick_label_color"])
         if "axis_label_color" in recipe:
             axis.axis_label_color = str(recipe["axis_label_color"])
+        if "tick_label_pad" in recipe:
+            axis.tick_label_pad = float(recipe["tick_label_pad"])
+        if "axis_label_pad" in recipe:
+            axis.axis_label_pad = float(recipe["axis_label_pad"])
         if "major_tick_mark" in recipe:
             axis.major_tick_mark = recipe["major_tick_mark"]
         if "minor_tick_mark" in recipe:
@@ -439,6 +459,16 @@ def apply_recipe_to_chart(
             axis.minor_grid = bool(recipe["minor_grid"])
         if "major_grid_color" in recipe:
             axis.major_grid_color = str(recipe["major_grid_color"])
+        if "major_grid_style" in recipe:
+            axis.major_grid_style = recipe["major_grid_style"]
+        if "major_grid_width" in recipe:
+            axis.major_grid_width = float(recipe["major_grid_width"])
+        if "minor_grid_color" in recipe:
+            axis.minor_grid_color = str(recipe["minor_grid_color"])
+        if "minor_grid_style" in recipe:
+            axis.minor_grid_style = recipe["minor_grid_style"]
+        if "minor_grid_width" in recipe:
+            axis.minor_grid_width = float(recipe["minor_grid_width"])
 
     if "chart_fill_visible" in recipe:
         chart.chart_area.fill_visible = bool(recipe["chart_fill_visible"])
@@ -457,8 +487,20 @@ def apply_recipe_to_chart(
 
     if "legend_fill_visible" in recipe:
         chart.legend_fill_visible = bool(recipe["legend_fill_visible"])
+    if "legend_fill_color" in recipe:
+        chart.legend_fill_color = str(recipe["legend_fill_color"])
+    if "legend_fill_alpha" in recipe:
+        chart.legend_fill_alpha = float(recipe["legend_fill_alpha"])
     if "legend_border_visible" in recipe:
         chart.legend_border_visible = bool(recipe["legend_border_visible"])
+    if "legend_border_color" in recipe:
+        chart.legend_border_color = str(recipe["legend_border_color"])
+    if "legend_border_style" in recipe:
+        chart.legend_border_style = recipe["legend_border_style"]
+    if "legend_border_width" in recipe:
+        chart.legend_border_width = float(recipe["legend_border_width"])
+    if "legend_text_color" in recipe:
+        chart.legend_text_color = str(recipe["legend_text_color"])
 
     series_styles = recipe.get("series_styles")
     if isinstance(series_styles, list) and series_styles:

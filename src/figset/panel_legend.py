@@ -5,30 +5,52 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, Qt, Signal
+from PySide6.QtCore import QByteArray, QPoint, Qt, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .models import ChartModel, ExternalSvgShape
+from .models import ChartModel, ExternalSvgShape, LegendTableCell, SeriesData
 from .widgets import (
+    ColorSwatchButton,
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
     NoWheelSpinBox,
     ScrubLabel,
     SectionCard,
     SegmentedControl,
+    color_dot_pixmap,
+)
+
+LEGEND_BORDER_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("実線", "solid"),
+    ("破線", "dashed"),
+    ("点線", "dotted"),
+    ("一点鎖線", "dashdot"),
+)
+
+LEGEND_TABLE_CELL_MODE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("線＋点", "line_marker"),
+    ("線のみ", "line"),
+    ("点のみ", "marker"),
+    ("なし", "none"),
 )
 
 
@@ -72,6 +94,7 @@ class LegendExtraPanel(QWidget):
     state_selected = Signal(str)
     save_state_requested = Signal()
     toast_requested = Signal(str)
+    legend_detail_requested = Signal(str)
 
     def __init__(
         self,
@@ -138,6 +161,26 @@ class LegendExtraPanel(QWidget):
         self.fill_vis_check.toggled.connect(self._on_legend_changed)
         self.border_vis_check.toggled.connect(self._on_legend_changed)
         leg_card.add_row("外観", self.fill_vis_check, self.border_vis_check, label_width=68)
+
+        detail_btn_row = QWidget()
+        db_layout = QHBoxLayout(detail_btn_row)
+        db_layout.setContentsMargins(0, 0, 0, 0)
+        db_layout.setSpacing(6)
+        self.legend_detail_btn = QPushButton("凡例詳細...")
+        self.legend_detail_btn.setObjectName("subtleChip")
+        self.legend_detail_btn.setToolTip("背景色・透過度・枠線種・文字色・系列並び順を別ウィンドウで編集")
+        self.legend_detail_btn.clicked.connect(
+            lambda: self.legend_detail_requested.emit("legend")
+        )
+        self.legend_table_btn = QPushButton("マトリクス凡例表...")
+        self.legend_table_btn.setObjectName("subtleChip")
+        self.legend_table_btn.setToolTip("行×列のカスタム凡例表を別ウィンドウで編集")
+        self.legend_table_btn.clicked.connect(
+            lambda: self.legend_detail_requested.emit("table")
+        )
+        db_layout.addWidget(self.legend_detail_btn, stretch=1)
+        db_layout.addWidget(self.legend_table_btn, stretch=1)
+        leg_card.add_widget(detail_btn_row)
         root.addWidget(leg_card)
 
         # 2. External SVG Shapes Card (expanded by default)
@@ -290,6 +333,7 @@ class LegendExtraPanel(QWidget):
             self._populate_external_shapes()
             return
         self._syncing = True
+        self.setUpdatesEnabled(False)
         try:
             self.legend_vis_check.setChecked(chart.legend_visible)
             active_pos = "Manual" if chart.legend_position_mode == "manual" else chart.legend_position
@@ -311,6 +355,7 @@ class LegendExtraPanel(QWidget):
             self.connect_missing_check.setChecked(chart.data.connect_missing_points)
             self.connect_hidden_check.setChecked(chart.data.connect_hidden_points)
         finally:
+            self.setUpdatesEnabled(True)
             self._syncing = False
         self._populate_external_shapes()
 
@@ -444,6 +489,8 @@ class LegendExtraPanel(QWidget):
             if name.strip():
                 existing.name = name.strip()
             existing.visible = True
+            if rotation_degrees is not None:
+                existing.rotation_degrees = 90 if int(rotation_degrees) == 90 else 0
             if not preserve_geometry_if_exists:
                 existing.coordinate_target = target  # type: ignore[assignment]
                 if left is not None:
@@ -452,8 +499,6 @@ class LegendExtraPanel(QWidget):
                     existing.top = float(top)
                 if width_px is not None:
                     existing.width_px = max(1, int(width_px))
-                if rotation_degrees is not None:
-                    existing.rotation_degrees = 90 if int(rotation_degrees) == 90 else 0
                 if opacity is not None:
                     existing.opacity = max(0.0, min(1.0, float(opacity)))
             shape = existing
@@ -675,3 +720,710 @@ class LegendExtraPanel(QWidget):
             self._chart.x_mode == "category" and self._chart.data.category_filter_enabled
         )
         self.chart_edited.emit("データ表示設定を変更")
+
+
+def _make_legend_line_style_combo() -> NoWheelComboBox:
+    combo = NoWheelComboBox()
+    for label, val in LEGEND_BORDER_STYLE_ITEMS:
+        combo.addItem(label, val)
+    return combo
+
+
+def _wrap_in_scroll(widget: QWidget) -> QScrollArea:
+    scroll = QScrollArea()
+    scroll.setObjectName("inspectorScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setWidget(widget)
+    return scroll
+
+
+class LegendDetailDialog(QDialog):
+    """Non-modal floating tool window for legend appearance, order, and matrix legend table."""
+
+    chart_edited = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("凡例の詳細・マトリクス凡例表")
+        self.setWindowFlag(Qt.WindowType.Tool, True)
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(380, 260)
+
+        self._positioned_once = False
+        self._chart: ChartModel | None = None
+        self._syncing = False
+        self._selected_cell_index = 0
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        self.mode_seg = SegmentedControl(
+            [("legend", "通常凡例の詳細"), ("table", "マトリクス凡例表")]
+        )
+        self.mode_seg.changed.connect(self.set_mode)
+        root.addWidget(self.mode_seg)
+
+        self.mode_stack = QStackedWidget()
+        self.mode_stack.addWidget(_wrap_in_scroll(self._build_legend_page()))
+        self.mode_stack.addWidget(_wrap_in_scroll(self._build_table_page()))
+        root.addWidget(self.mode_stack, stretch=1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.addStretch(1)
+        self.close_btn = QPushButton("閉じる")
+        self.close_btn.setObjectName("subtleChip")
+        self.close_btn.clicked.connect(self.hide)
+        footer.addWidget(self.close_btn)
+        root.addLayout(footer)
+
+    def _build_legend_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        # Card 1: Appearance & manual coordinates
+        look_card = SectionCard("外観・座標")
+        self.fill_vis_check = QCheckBox("表示")
+        self.fill_color_btn = ColorSwatchButton("#FFFFFF")
+        self.fill_alpha_spin = NoWheelSpinBox()
+        self.fill_alpha_spin.setRange(0, 100)
+        self.fill_alpha_spin.setSuffix("%")
+        self.fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.fill_alpha_spin.setFixedWidth(70)
+        self.fill_vis_check.toggled.connect(self._on_legend_style_changed)
+        self.fill_color_btn.color_changed.connect(lambda _c: self._on_legend_style_changed())
+        self.fill_alpha_spin.valueChanged.connect(self._on_legend_style_changed)
+        look_card.add_row(
+            "背景",
+            self.fill_vis_check,
+            self.fill_color_btn,
+            ScrubLabel("不透明", self.fill_alpha_spin),
+            self.fill_alpha_spin,
+            label_width=64,
+        )
+
+        self.border_vis_check = QCheckBox("表示")
+        self.border_color_btn = ColorSwatchButton("#CBD5E1")
+        self.border_style_combo = _make_legend_line_style_combo()
+        self.border_width_spin = NoWheelDoubleSpinBox()
+        self.border_width_spin.setRange(0.0, 6.0)
+        self.border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.border_width_spin.setDecimals(1)
+        self.border_width_spin.setFixedWidth(62)
+        self.border_vis_check.toggled.connect(self._on_legend_style_changed)
+        self.border_color_btn.color_changed.connect(lambda _c: self._on_legend_style_changed())
+        self.border_style_combo.currentIndexChanged.connect(self._on_legend_style_changed)
+        self.border_width_spin.valueChanged.connect(self._on_legend_style_changed)
+        look_card.add_row(
+            "枠線",
+            self.border_vis_check,
+            self.border_color_btn,
+            self.border_style_combo,
+            ScrubLabel("太さ", self.border_width_spin),
+            self.border_width_spin,
+            label_width=64,
+        )
+
+        self.text_color_btn = ColorSwatchButton("#172033")
+        self.text_color_btn.color_changed.connect(lambda _c: self._on_legend_style_changed())
+        look_card.add_row("文字色", self.text_color_btn, label_width=64)
+
+        self.legend_x_spin = NoWheelSpinBox()
+        self.legend_x_spin.setRange(0, 100)
+        self.legend_x_spin.setSuffix("%")
+        self.legend_x_spin.set_step_profile(1, fine=1, coarse=5)
+        self.legend_x_spin.setFixedWidth(68)
+        self.legend_y_spin = NoWheelSpinBox()
+        self.legend_y_spin.setRange(0, 100)
+        self.legend_y_spin.setSuffix("%")
+        self.legend_y_spin.set_step_profile(1, fine=1, coarse=5)
+        self.legend_y_spin.setFixedWidth(68)
+        self.legend_x_spin.valueChanged.connect(self._on_legend_coords_changed)
+        self.legend_y_spin.valueChanged.connect(self._on_legend_coords_changed)
+        look_card.add_row(
+            "手動座標",
+            ScrubLabel("X", self.legend_x_spin),
+            self.legend_x_spin,
+            ScrubLabel("Y", self.legend_y_spin),
+            self.legend_y_spin,
+            label_width=64,
+        )
+        layout.addWidget(look_card)
+
+        # Card 2: Series legend visibility & order
+        order_card = SectionCard("凡例内の系列表示・並び順")
+        self.series_order_list = QListWidget()
+        self.series_order_list.setObjectName("seriesList")
+        self.series_order_list.setMinimumHeight(96)
+        self.series_order_list.setMaximumHeight(136)
+        self.series_order_list.itemChanged.connect(self._on_order_item_changed)
+        order_card.add_widget(self.series_order_list)
+
+        move_row = QWidget()
+        mr = QHBoxLayout(move_row)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.setSpacing(6)
+        self.series_up_btn = QPushButton("↑ 上へ")
+        self.series_up_btn.setObjectName("subtleChip")
+        self.series_down_btn = QPushButton("↓ 下へ")
+        self.series_down_btn.setObjectName("subtleChip")
+        self.series_up_btn.clicked.connect(lambda: self._move_selected_series(-1))
+        self.series_down_btn.clicked.connect(lambda: self._move_selected_series(1))
+        mr.addWidget(self.series_up_btn, stretch=1)
+        mr.addWidget(self.series_down_btn, stretch=1)
+        order_card.add_widget(move_row)
+        layout.addWidget(order_card)
+        layout.addStretch(1)
+        return page
+
+    def _build_table_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        # Card 1: Basic dimensions & labels
+        basic_card = SectionCard("基本設定・行列")
+        self.table_vis_check = QCheckBox("表示")
+        self.table_x_spin = NoWheelSpinBox()
+        self.table_x_spin.setRange(0, 100)
+        self.table_x_spin.setSuffix("%")
+        self.table_x_spin.set_step_profile(1, fine=1, coarse=5)
+        self.table_x_spin.setFixedWidth(66)
+        self.table_y_spin = NoWheelSpinBox()
+        self.table_y_spin.setRange(0, 100)
+        self.table_y_spin.setSuffix("%")
+        self.table_y_spin.set_step_profile(1, fine=1, coarse=5)
+        self.table_y_spin.setFixedWidth(66)
+        self.table_vis_check.toggled.connect(self._on_table_changed)
+        self.table_x_spin.valueChanged.connect(self._on_table_changed)
+        self.table_y_spin.valueChanged.connect(self._on_table_changed)
+        basic_card.add_row(
+            "表示",
+            self.table_vis_check,
+            ScrubLabel("X", self.table_x_spin),
+            self.table_x_spin,
+            ScrubLabel("Y", self.table_y_spin),
+            self.table_y_spin,
+            label_width=64,
+        )
+
+        self.table_rows_spin = NoWheelSpinBox()
+        self.table_rows_spin.setRange(1, 8)
+        self.table_rows_spin.setFixedWidth(62)
+        self.table_cols_spin = NoWheelSpinBox()
+        self.table_cols_spin.setRange(1, 8)
+        self.table_cols_spin.setFixedWidth(62)
+        self.table_rows_spin.valueChanged.connect(self._on_table_dimensions_changed)
+        self.table_cols_spin.valueChanged.connect(self._on_table_dimensions_changed)
+        basic_card.add_row(
+            "行列数",
+            ScrubLabel("行", self.table_rows_spin),
+            self.table_rows_spin,
+            ScrubLabel("列", self.table_cols_spin),
+            self.table_cols_spin,
+            label_width=64,
+        )
+
+        self.table_row_labels_edit = QLineEdit()
+        self.table_row_labels_edit.setPlaceholderText("例: 25°C, 80°C")
+        self.table_row_labels_edit.editingFinished.connect(self._on_table_labels_changed)
+        basic_card.add_row("行見出し", self.table_row_labels_edit, label_width=64)
+
+        self.table_col_labels_edit = QLineEdit()
+        self.table_col_labels_edit.setPlaceholderText("例: Sample A, Sample B")
+        self.table_col_labels_edit.editingFinished.connect(self._on_table_labels_changed)
+        basic_card.add_row("列見出し", self.table_col_labels_edit, label_width=64)
+        layout.addWidget(basic_card)
+
+        # Card 2: Cell assignment
+        cell_card = SectionCard("セル割当（行×列）")
+        self.table_cell_combo = NoWheelComboBox()
+        self.table_cell_combo.currentIndexChanged.connect(self._on_table_cell_selected)
+        cell_card.add_row("対象セル", self.table_cell_combo, label_width=64)
+
+        self.table_cell_series_combo = NoWheelComboBox()
+        self.table_cell_mode_combo = NoWheelComboBox()
+        for label, val in LEGEND_TABLE_CELL_MODE_ITEMS:
+            self.table_cell_mode_combo.addItem(label, val)
+        self.table_cell_series_combo.currentIndexChanged.connect(self._on_table_cell_edited)
+        self.table_cell_mode_combo.currentIndexChanged.connect(self._on_table_cell_edited)
+        cell_card.add_row(
+            "内容",
+            self.table_cell_series_combo,
+            self.table_cell_mode_combo,
+            label_width=64,
+        )
+
+        self.table_auto_fill_btn = QPushButton("全系列を順番に自動割当")
+        self.table_auto_fill_btn.setObjectName("subtleChip")
+        self.table_auto_fill_btn.clicked.connect(self._on_table_auto_fill)
+        cell_card.add_widget(self.table_auto_fill_btn)
+        layout.addWidget(cell_card)
+
+        # Card 3: Sizes & style (collapsed by default for compact laptop height)
+        self.table_style_card = SectionCard(
+            "サイズ・外観（セル幅・文字・背景・枠・罫線）",
+            collapsible=True,
+            collapsed=True,
+        )
+        style_card = self.table_style_card
+        self.table_cell_w_spin = NoWheelSpinBox()
+        self.table_cell_w_spin.setRange(16, 200)
+        self.table_cell_w_spin.setFixedWidth(62)
+        self.table_cell_h_spin = NoWheelSpinBox()
+        self.table_cell_h_spin.setRange(16, 120)
+        self.table_cell_h_spin.setFixedWidth(62)
+        self.table_symbol_w_spin = NoWheelSpinBox()
+        self.table_symbol_w_spin.setRange(8, 120)
+        self.table_symbol_w_spin.setFixedWidth(62)
+        for sp in (self.table_cell_w_spin, self.table_cell_h_spin, self.table_symbol_w_spin):
+            sp.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "セルpx",
+            ScrubLabel("幅", self.table_cell_w_spin),
+            self.table_cell_w_spin,
+            ScrubLabel("高", self.table_cell_h_spin),
+            self.table_cell_h_spin,
+            ScrubLabel("記号", self.table_symbol_w_spin),
+            self.table_symbol_w_spin,
+            label_width=56,
+        )
+
+        self.table_label_w_spin = NoWheelSpinBox()
+        self.table_label_w_spin.setRange(0, 240)
+        self.table_label_w_spin.setFixedWidth(62)
+        self.table_header_h_spin = NoWheelSpinBox()
+        self.table_header_h_spin.setRange(0, 120)
+        self.table_header_h_spin.setFixedWidth(62)
+        self.table_label_w_spin.valueChanged.connect(self._on_table_changed)
+        self.table_header_h_spin.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "見出px",
+            ScrubLabel("行幅", self.table_label_w_spin),
+            self.table_label_w_spin,
+            ScrubLabel("列高", self.table_header_h_spin),
+            self.table_header_h_spin,
+            label_width=56,
+        )
+
+        self.table_text_color_btn = ColorSwatchButton("#172033")
+        self.table_text_size_spin = NoWheelDoubleSpinBox()
+        self.table_text_size_spin.setRange(5.0, 24.0)
+        self.table_text_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.table_text_size_spin.setDecimals(1)
+        self.table_text_size_spin.setFixedWidth(64)
+        self.table_text_color_btn.color_changed.connect(lambda _c: self._on_table_changed())
+        self.table_text_size_spin.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "文字",
+            self.table_text_color_btn,
+            ScrubLabel("pt", self.table_text_size_spin),
+            self.table_text_size_spin,
+            label_width=56,
+        )
+
+        self.table_fill_check = QCheckBox("表示")
+        self.table_fill_color_btn = ColorSwatchButton("#FFFFFF")
+        self.table_fill_alpha_spin = NoWheelSpinBox()
+        self.table_fill_alpha_spin.setRange(0, 100)
+        self.table_fill_alpha_spin.setSuffix("%")
+        self.table_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.table_fill_alpha_spin.setFixedWidth(68)
+        self.table_fill_check.toggled.connect(self._on_table_fill_toggled)
+        self.table_fill_color_btn.color_changed.connect(lambda _c: self._on_table_changed())
+        self.table_fill_alpha_spin.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "背景",
+            self.table_fill_check,
+            self.table_fill_color_btn,
+            ScrubLabel("不透明", self.table_fill_alpha_spin),
+            self.table_fill_alpha_spin,
+            label_width=56,
+        )
+
+        self.table_border_check = QCheckBox("表示")
+        self.table_border_color_btn = ColorSwatchButton("#CBD5E1")
+        self.table_border_width_spin = NoWheelDoubleSpinBox()
+        self.table_border_width_spin.setRange(0.0, 6.0)
+        self.table_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.table_border_width_spin.setDecimals(1)
+        self.table_border_width_spin.setFixedWidth(62)
+        self.table_border_check.toggled.connect(self._on_table_changed)
+        self.table_border_color_btn.color_changed.connect(lambda _c: self._on_table_changed())
+        self.table_border_width_spin.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "枠線",
+            self.table_border_check,
+            self.table_border_color_btn,
+            ScrubLabel("太さ", self.table_border_width_spin),
+            self.table_border_width_spin,
+            label_width=56,
+        )
+
+        self.table_grid_check = QCheckBox("表示")
+        self.table_grid_color_btn = ColorSwatchButton("#E2E8F0")
+        self.table_grid_width_spin = NoWheelDoubleSpinBox()
+        self.table_grid_width_spin.setRange(0.0, 6.0)
+        self.table_grid_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.table_grid_width_spin.setDecimals(1)
+        self.table_grid_width_spin.setFixedWidth(62)
+        self.table_grid_check.toggled.connect(self._on_table_changed)
+        self.table_grid_color_btn.color_changed.connect(lambda _c: self._on_table_changed())
+        self.table_grid_width_spin.valueChanged.connect(self._on_table_changed)
+        style_card.add_row(
+            "罫線",
+            self.table_grid_check,
+            self.table_grid_color_btn,
+            ScrubLabel("太さ", self.table_grid_width_spin),
+            self.table_grid_width_spin,
+            label_width=56,
+        )
+        layout.addWidget(style_card)
+        layout.addStretch(1)
+        return page
+
+    def current_mode(self) -> str:
+        return "table" if self.mode_stack.currentIndex() == 1 else "legend"
+
+    def set_mode(self, mode: str) -> None:
+        normalized = "table" if mode == "table" else "legend"
+        self.mode_seg.set_current(normalized)
+        self.mode_stack.setCurrentIndex(1 if normalized == "table" else 0)
+
+    def _ordered_visible_series(self, chart: ChartModel) -> list[SeriesData]:
+        items = [
+            (max(int(s.legend_order), 1), idx, s)
+            for idx, s in enumerate(chart.series)
+            if not s.is_filtered
+        ]
+        items.sort(key=lambda t: (t[0], t[1]))
+        return [t[2] for t in items]
+
+    def populate(self, chart: ChartModel | None) -> None:
+        self._chart = chart
+        self.setEnabled(chart is not None)
+        if chart is None:
+            return
+        self._syncing = True
+        self.setUpdatesEnabled(False)
+        try:
+            # Standard legend appearance
+            self.fill_vis_check.setChecked(bool(chart.legend_fill_visible))
+            self.fill_color_btn.set_color(chart.legend_fill_color)
+            self.fill_alpha_spin.setValue(
+                int(round(max(0.0, min(1.0, float(chart.legend_fill_alpha))) * 100))
+            )
+            self.border_vis_check.setChecked(bool(chart.legend_border_visible))
+            self.border_color_btn.set_color(chart.legend_border_color)
+            bs_idx = self.border_style_combo.findData(chart.legend_border_style)
+            self.border_style_combo.setCurrentIndex(max(bs_idx, 0))
+            self.border_width_spin.setValue(float(chart.legend_border_width))
+            self.text_color_btn.set_color(chart.legend_text_color)
+            self.legend_x_spin.setValue(int(round(max(0.0, min(1.0, float(chart.legend_x))) * 100)))
+            self.legend_y_spin.setValue(int(round(max(0.0, min(1.0, float(chart.legend_y))) * 100)))
+
+            # Series order list
+            prev_key: str | None = None
+            cur_item = self.series_order_list.currentItem()
+            if cur_item is not None:
+                prev_key = cur_item.data(Qt.ItemDataRole.UserRole)
+            self.series_order_list.clear()
+            ordered = self._ordered_visible_series(chart)
+            restore_row = 0
+            for idx, s in enumerate(ordered):
+                item = QListWidgetItem(s.name)
+                item.setData(Qt.ItemDataRole.UserRole, s.key)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.CheckState.Checked if s.legend_visible else Qt.CheckState.Unchecked
+                )
+                item.setIcon(
+                    QIcon(color_dot_pixmap(s.color or "#2563EB", faded=not s.legend_visible))
+                )
+                self.series_order_list.addItem(item)
+                if s.key == prev_key:
+                    restore_row = idx
+            if ordered:
+                self.series_order_list.setCurrentRow(restore_row)
+
+            # Matrix legend table
+            table = chart.legend_table
+            table.normalize()
+            self.table_vis_check.setChecked(bool(table.visible))
+            self.table_x_spin.setValue(int(round(max(0.0, min(1.0, float(table.x))) * 100)))
+            self.table_y_spin.setValue(int(round(max(0.0, min(1.0, float(table.y))) * 100)))
+            self.table_rows_spin.setValue(int(table.rows))
+            self.table_cols_spin.setValue(int(table.columns))
+            self.table_row_labels_edit.setText(", ".join(table.row_labels))
+            self.table_col_labels_edit.setText(", ".join(table.column_labels))
+
+            self._refresh_table_cell_selectors(chart)
+
+            self.table_cell_w_spin.setValue(int(table.cell_width_px))
+            self.table_cell_h_spin.setValue(int(table.cell_height_px))
+            self.table_symbol_w_spin.setValue(int(table.symbol_width_px))
+            self.table_label_w_spin.setValue(int(table.label_width_px))
+            self.table_header_h_spin.setValue(int(table.header_height_px))
+            self.table_text_color_btn.set_color(table.text_color)
+            self.table_text_size_spin.setValue(float(table.text_size))
+            self.table_fill_check.setChecked(bool(table.fill_visible))
+            self.table_fill_color_btn.set_color(table.fill_color)
+            self.table_fill_alpha_spin.setValue(
+                int(round(max(0.0, min(1.0, float(table.fill_alpha))) * 100))
+            )
+            self.table_border_check.setChecked(bool(table.border_visible))
+            self.table_border_color_btn.set_color(table.border_color)
+            self.table_border_width_spin.setValue(float(table.border_width))
+            self.table_grid_check.setChecked(bool(table.grid_visible))
+            self.table_grid_color_btn.set_color(table.grid_color)
+            self.table_grid_width_spin.setValue(float(table.grid_width))
+        finally:
+            self.setUpdatesEnabled(True)
+            self._syncing = False
+
+    def _refresh_table_cell_selectors(self, chart: ChartModel) -> None:
+        table = chart.legend_table
+        table.normalize()
+        self.table_cell_combo.clear()
+        for r in range(table.rows):
+            r_lbl = table.row_labels[r] if r < len(table.row_labels) else f"Row {r + 1}"
+            for c in range(table.columns):
+                c_lbl = table.column_labels[c] if c < len(table.column_labels) else f"Col {c + 1}"
+                idx = r * table.columns + c
+                self.table_cell_combo.addItem(f"({r + 1}, {c + 1}) {r_lbl} / {c_lbl}", idx)
+        max_idx = max(len(table.cells) - 1, 0)
+        self._selected_cell_index = max(0, min(self._selected_cell_index, max_idx))
+        c_pos = self.table_cell_combo.findData(self._selected_cell_index)
+        self.table_cell_combo.setCurrentIndex(max(c_pos, 0))
+
+        self.table_cell_series_combo.clear()
+        self.table_cell_series_combo.addItem("(空)", "")
+        for s in chart.series:
+            self.table_cell_series_combo.addItem(
+                QIcon(color_dot_pixmap(s.color or "#2563EB")),
+                s.name,
+                s.key,
+            )
+        if table.cells:
+            cell = table.cells[self._selected_cell_index]
+            s_idx = self.table_cell_series_combo.findData(cell.series_key)
+            self.table_cell_series_combo.setCurrentIndex(max(s_idx, 0))
+            m_idx = self.table_cell_mode_combo.findData(cell.mode)
+            self.table_cell_mode_combo.setCurrentIndex(max(m_idx, 0))
+
+    def sync_legend_position(self, x_frac: float, y_frac: float) -> None:
+        """Update manual legend X/Y spinboxes live during canvas drag."""
+
+        prev = self._syncing
+        self._syncing = True
+        try:
+            self.legend_x_spin.setValue(int(round(max(0.0, min(1.0, float(x_frac))) * 100)))
+            self.legend_y_spin.setValue(int(round(max(0.0, min(1.0, float(y_frac))) * 100)))
+        finally:
+            self._syncing = prev
+
+    def sync_legend_table_position(self, x_frac: float, y_frac: float) -> None:
+        """Update legend table X/Y spinboxes live during canvas drag."""
+
+        prev = self._syncing
+        self._syncing = True
+        try:
+            self.table_x_spin.setValue(int(round(max(0.0, min(1.0, float(x_frac))) * 100)))
+            self.table_y_spin.setValue(int(round(max(0.0, min(1.0, float(y_frac))) * 100)))
+        finally:
+            self._syncing = prev
+
+    def present_near(self, anchor: QWidget | None) -> None:
+        """Show the non-modal tool window near the upper-right of the canvas."""
+
+        if not self._positioned_once and anchor is not None:
+            screen = anchor.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+            target_w = max(430, self.minimumWidth())
+            max_h = int(avail.height() * 0.78) if avail is not None else 560
+            target_h = max(320, min(520, max_h))
+            self.resize(target_w, target_h)
+            frame = anchor.frameGeometry()
+            x = frame.right() - target_w - 370
+            y = frame.top() + 140
+            if avail is not None:
+                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
+                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
+            self.move(QPoint(x, y))
+            self._positioned_once = True
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_legend_style_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.legend_fill_visible = self.fill_vis_check.isChecked()
+        self._chart.legend_fill_color = self.fill_color_btn.color()
+        self._chart.legend_fill_alpha = float(self.fill_alpha_spin.value()) / 100.0
+        self._chart.legend_border_visible = self.border_vis_check.isChecked()
+        self._chart.legend_border_color = self.border_color_btn.color()
+        self._chart.legend_border_style = str(self.border_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        self._chart.legend_border_width = float(self.border_width_spin.value())
+        self._chart.legend_text_color = self.text_color_btn.color()
+        self.chart_edited.emit("凡例の外観を変更")
+
+    def _on_legend_coords_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.legend_position_mode = "manual"
+        self._chart.legend_x = float(self.legend_x_spin.value()) / 100.0
+        self._chart.legend_y = float(self.legend_y_spin.value()) / 100.0
+        self.chart_edited.emit("凡例の手動座標を変更")
+
+    def _on_order_item_changed(self, item: QListWidgetItem) -> None:
+        if self._syncing or self._chart is None:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return
+        series = next((s for s in self._chart.series if s.key == key), None)
+        if series is None:
+            return
+        checked = item.checkState() == Qt.CheckState.Checked
+        series.legend_visible = checked
+        self._syncing = True
+        try:
+            item.setIcon(
+                QIcon(color_dot_pixmap(series.color or "#2563EB", faded=not checked))
+            )
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("凡例の系列表示を変更")
+
+    def _move_selected_series(self, delta: int) -> None:
+        if self._chart is None:
+            return
+        row = self.series_order_list.currentRow()
+        ordered = self._ordered_visible_series(self._chart)
+        if not (0 <= row < len(ordered)):
+            return
+        target = row + delta
+        if not (0 <= target < len(ordered)):
+            return
+        for idx, s in enumerate(ordered, start=1):
+            s.legend_order = idx
+        ordered[row], ordered[target] = ordered[target], ordered[row]
+        for idx, s in enumerate(ordered, start=1):
+            s.legend_order = idx
+        self.populate(self._chart)
+        self._syncing = True
+        try:
+            self.series_order_list.setCurrentRow(target)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("凡例の系列順を変更")
+
+    def _on_table_fill_toggled(self, checked: bool) -> None:
+        if self._syncing or self._chart is None:
+            return
+        if checked and self.table_fill_alpha_spin.value() == 0:
+            self._syncing = True
+            try:
+                self.table_fill_alpha_spin.setValue(100)
+            finally:
+                self._syncing = False
+        self._on_table_changed()
+
+    def _on_table_dimensions_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        table = self._chart.legend_table
+        table.rows = int(self.table_rows_spin.value())
+        table.columns = int(self.table_cols_spin.value())
+        table.normalize()
+        self.populate(self._chart)
+        self.chart_edited.emit("マトリクス凡例表の行列数を変更")
+
+    def _on_table_labels_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        table = self._chart.legend_table
+        row_text = self.table_row_labels_edit.text()
+        col_text = self.table_col_labels_edit.text()
+        table.row_labels = [part.strip() for part in row_text.split(",") if part.strip()]
+        table.column_labels = [part.strip() for part in col_text.split(",") if part.strip()]
+        table.normalize()
+        self.populate(self._chart)
+        self.chart_edited.emit("マトリクス凡例表の見出しを変更")
+
+    def _on_table_cell_selected(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        data = self.table_cell_combo.currentData()
+        if data is None:
+            return
+        self._selected_cell_index = int(data)
+        self._syncing = True
+        try:
+            self._refresh_table_cell_selectors(self._chart)
+        finally:
+            self._syncing = False
+
+    def _on_table_cell_edited(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        table = self._chart.legend_table
+        table.normalize()
+        if not table.cells:
+            return
+        idx = max(0, min(self._selected_cell_index, len(table.cells) - 1))
+        table.cells[idx] = LegendTableCell(
+            series_key=str(self.table_cell_series_combo.currentData() or ""),
+            mode=str(self.table_cell_mode_combo.currentData() or "line_marker"),  # type: ignore[arg-type]
+        )
+        self.chart_edited.emit("マトリクス凡例表のセルを変更")
+
+    def _on_table_auto_fill(self) -> None:
+        if self._chart is None:
+            return
+        table = self._chart.legend_table
+        table.normalize()
+        visible = [s for s in self._chart.series if not s.is_filtered]
+        for idx in range(len(table.cells)):
+            if idx < len(visible):
+                table.cells[idx] = LegendTableCell(
+                    series_key=visible[idx].key,
+                    mode="line_marker",
+                )
+            else:
+                table.cells[idx] = LegendTableCell()
+        self.populate(self._chart)
+        self.chart_edited.emit("マトリクス凡例表へ系列を自動割当")
+
+    def _on_table_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        table = self._chart.legend_table
+        table.visible = self.table_vis_check.isChecked()
+        table.x = float(self.table_x_spin.value()) / 100.0
+        table.y = float(self.table_y_spin.value()) / 100.0
+        table.cell_width_px = int(self.table_cell_w_spin.value())
+        table.cell_height_px = int(self.table_cell_h_spin.value())
+        table.symbol_width_px = int(self.table_symbol_w_spin.value())
+        table.label_width_px = int(self.table_label_w_spin.value())
+        table.header_height_px = int(self.table_header_h_spin.value())
+        table.text_color = self.table_text_color_btn.color()
+        table.text_size = float(self.table_text_size_spin.value())
+        table.fill_visible = self.table_fill_check.isChecked()
+        table.fill_color = self.table_fill_color_btn.color()
+        table.fill_alpha = float(self.table_fill_alpha_spin.value()) / 100.0
+        table.border_visible = self.table_border_check.isChecked()
+        table.border_color = self.table_border_color_btn.color()
+        table.border_width = float(self.table_border_width_spin.value())
+        table.grid_visible = self.table_grid_check.isChecked()
+        table.grid_color = self.table_grid_color_btn.color()
+        table.grid_width = float(self.table_grid_width_spin.value())
+        table.normalize()
+        self.chart_edited.emit("マトリクス凡例表を変更")

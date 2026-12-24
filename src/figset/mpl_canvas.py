@@ -20,6 +20,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from matplotlib.patches import Rectangle
+from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent
@@ -86,6 +87,11 @@ UI_FONT_STACK_QSS = ", ".join(f'"{family}"' for family in UI_FONT_FAMILIES)
 
 mpl.rcParams["font.family"] = list(UI_FONT_FAMILIES)
 
+AXIS_LABEL_PAD_MIN = -20.0
+AXIS_LABEL_PAD_MAX = 80.0
+TICK_LABEL_PAD_MIN = -20.0
+TICK_LABEL_PAD_MAX = 60.0
+
 
 class ChartCanvas(FigureCanvas):
     """Qt matplotlib canvas that renders chart models and reports picks."""
@@ -128,6 +134,8 @@ class ChartCanvas(FigureCanvas):
         ] | None = None
         self._pending_drag: tuple[int, Artist, str, str, float, float] | None = None
         self._drag_offset: tuple[float, float] = (0.0, 0.0)
+        self._axis_title_drag_baseline_cross: float | None = None
+        self._tick_drag_state: tuple[str, float, float, float] | None = None
         self._drag_hysteresis_px = 6.0
         self._drag_last_signal_time = 0.0
         self._drag_signal_interval = 0.05
@@ -202,6 +210,8 @@ class ChartCanvas(FigureCanvas):
         self.last_legend_bounds: tuple[float, float, float, float] | None = None
         self._selected_id: int | None = None
         self._legend_artist_id: int | None = None
+        self._axis_title_drag_baseline_cross = None
+        self._tick_drag_state = None
         self.resolved_x_limits: tuple[float, float] | None = None
         self.resolved_y_limits: tuple[float, float] | None = None
         self.resolved_axis_limits: dict[str, tuple[float, float]] = {}
@@ -1706,6 +1716,8 @@ class ChartCanvas(FigureCanvas):
         target_type, target_key, settings, artist = self._drag_target
         self._drag_target = None
         self._pending_drag = None
+        self._axis_title_drag_baseline_cross = None
+        self._tick_drag_state = None
         self.releaseMouse()
         self._finish_drag_blit()
         if target_type == "legend":
@@ -1728,6 +1740,18 @@ class ChartCanvas(FigureCanvas):
         if target_type == "axis_title" and isinstance(settings, AxisSettings):
             left, top = self._axis_title_model_left_top(target_key, settings)
             self._finalize_drag_release(target_type, target_key, left, top)
+            return
+        if target_type == "tick" and isinstance(settings, AxisSettings):
+            try:
+                self.draw()
+            except Exception:
+                pass
+            self._finalize_drag_release(
+                target_type,
+                target_key,
+                float(settings.tick_label_pad),
+                0.0,
+            )
             return
         if settings is None:
             return
@@ -1808,6 +1832,8 @@ class ChartCanvas(FigureCanvas):
                 start_x,
                 start_y,
             )
+        if target_type == "tick":
+            return float(start_x), float(start_y)
         settings = self._drag_settings(target_type, target_key)
         if settings is None:
             return None
@@ -1885,9 +1911,57 @@ class ChartCanvas(FigureCanvas):
                 target_key,
                 artist,
             )
+            if (
+                settings.axis_label_position == "manual"
+                and settings.axis_label_cross is not None
+            ):
+                baseline_cross = float(settings.axis_label_cross)
+            else:
+                baseline_cross = self._stored_axis_label_cross_from_effective(
+                    target_key,
+                    settings,
+                    label_left,
+                    label_top,
+                )
+            self._axis_title_drag_baseline_cross = baseline_cross
+            self._tick_drag_state = None
             self._activate_drag(
                 artist_id, target_type, target_key, settings, artist,
                 cursor_left - label_left, cursor_top - label_top,
+            )
+            return
+
+        if target_type == "tick":
+            settings = self._drag_settings(target_type, target_key)
+            if not isinstance(settings, AxisSettings):
+                return
+            if drag_origin is not None:
+                origin_x, origin_y = drag_origin
+            else:
+                ev_x = getattr(event, "x", None)
+                ev_y = getattr(event, "y", None)
+                if ev_x is None or ev_y is None:
+                    return
+                origin_x, origin_y = float(ev_x), float(ev_y)
+            axis_name = axis_dimension(target_key)
+            start_pixel_cross = float(origin_y if axis_name == "x" else origin_x)
+            direction = 1.0 if target_key.endswith("_secondary") else -1.0
+            self._tick_drag_state = (
+                target_key,
+                start_pixel_cross,
+                float(settings.tick_label_pad),
+                direction,
+            )
+            self._axis_title_drag_baseline_cross = None
+            self._activate_drag(
+                artist_id,
+                target_type,
+                target_key,
+                settings,
+                artist,
+                0.0,
+                0.0,
+                use_blit=False,
             )
             return
 
@@ -1914,6 +1988,7 @@ class ChartCanvas(FigureCanvas):
         offset_top: float,
         *,
         blit_artists: Artist | list[Artist] | None = None,
+        use_blit: bool = True,
     ) -> None:
         self._drag_target = (target_type, target_key, settings, artist)
         self._drag_offset = (offset_left, offset_top)
@@ -1922,7 +1997,11 @@ class ChartCanvas(FigureCanvas):
         self._selected_target = self.pick_targets.get(artist_id)
         self._suspend_feedback()
         self.grabMouse()
-        self._start_drag_blit(artist if blit_artists is None else blit_artists)
+        if use_blit:
+            self._start_drag_blit(artist if blit_artists is None else blit_artists)
+        else:
+            self._drag_blit_artists = []
+            self._drag_blit_background = None
         self.drag_started.emit(target_type, target_key)
 
     def _drag_selection_proxy(
@@ -1949,6 +2028,8 @@ class ChartCanvas(FigureCanvas):
 
         if target_type in {"external_shape", "legend_table", "title", "axis_title"}:
             return True
+        if target_type == "tick":
+            return isinstance(artist, Text)
         return target_type == "legend" and hasattr(artist, "set_bbox_to_anchor")
 
     def _continue_drag(self, event: Any) -> None:
@@ -1973,6 +2054,14 @@ class ChartCanvas(FigureCanvas):
                 target_key,
                 settings,
                 artist,
+            )
+            return
+        if target_type == "tick":
+            self._continue_tick_drag(
+                event,
+                target_type,
+                target_key,
+                settings,
             )
             return
         if settings is None:
@@ -2122,6 +2211,43 @@ class ChartCanvas(FigureCanvas):
             float(model_top),
         )
         self._draw_drag_frame(artist)
+
+    def _continue_tick_drag(
+        self,
+        event: Any,
+        target_type: str,
+        target_key: str,
+        settings: (
+            ExternalSvgShape
+            | LegendTableSettings
+            | AxisSettings
+            | None
+        ),
+    ) -> None:
+        """Adjust tick_label_pad live by dragging a tick label perpendicular to the axis."""
+
+        if not isinstance(settings, AxisSettings) or self._tick_drag_state is None:
+            return
+        ev_x = getattr(event, "x", None)
+        ev_y = getattr(event, "y", None)
+        if ev_x is None or ev_y is None or self.figure.dpi <= 0:
+            return
+        state_axis_key, start_pixel_cross, start_pad_pt, direction = self._tick_drag_state
+        if state_axis_key != target_key:
+            return
+        axis_name = axis_dimension(target_key)
+        current_pixel_cross = float(ev_y if axis_name == "x" else ev_x)
+        delta_px = direction * (current_pixel_cross - start_pixel_cross)
+        delta_pt = delta_px * 72.0 / float(self.figure.dpi)
+        new_pad = round(
+            min(max(start_pad_pt + delta_pt, TICK_LABEL_PAD_MIN), TICK_LABEL_PAD_MAX),
+            1,
+        )
+        settings.tick_label_pad = new_pad
+        axes = self.axis_axes.get(target_key, self.axes)
+        axes.tick_params(axis=axis_name, which="both", pad=new_pad)
+        self._emit_drag_moved(target_type, target_key, float(new_pad), 0.0)
+        self.draw_idle()
 
     def _start_drag_blit(self, artists: Artist | list[Artist]) -> None:
         """Prepare a cached background so drag motion redraws only one artist."""
@@ -2660,7 +2786,7 @@ class ChartCanvas(FigureCanvas):
     ):
         """Return draggable settings for a registered target."""
 
-        if target_type == "axis_title" and self._chart_model is not None:
+        if target_type in {"axis_title", "tick"} and self._chart_model is not None:
             return self._chart_model.axis_settings(target_key)
         if target_type == "legend_table" and self._chart_model is not None:
             return self._chart_model.legend_table
@@ -2886,22 +3012,60 @@ class ChartCanvas(FigureCanvas):
         left: float,
         top: float,
     ) -> None:
-        """Store axis-title left/top coordinates as along/cross model values."""
+        """Store axis-title left/top coordinates as along/cross and axis_label_pad."""
 
         axis_name = axis_dimension(axis_key)
-        cross = self._stored_axis_label_cross_from_effective(
+        effective_cross = float(1.0 - top if axis_name == "x" else left)
+        if self._axis_title_drag_baseline_cross is not None:
+            baseline_cross = self._axis_title_drag_baseline_cross
+        elif (
+            settings.axis_label_position == "manual"
+            and settings.axis_label_cross is not None
+        ):
+            baseline_cross = float(settings.axis_label_cross)
+        else:
+            baseline_cross = self._stored_axis_label_cross_from_effective(
+                axis_key,
+                settings,
+                left,
+                top,
+            )
+        raw_pad = self._axis_label_pad_from_cross_delta(
             axis_key,
-            settings,
-            left,
-            top,
+            effective_cross - baseline_cross,
         )
+        if raw_pad is not None:
+            clamped_pad = round(
+                min(max(raw_pad, AXIS_LABEL_PAD_MIN), AXIS_LABEL_PAD_MAX),
+                1,
+            )
+            settings.axis_label_pad = clamped_pad
+            if AXIS_LABEL_PAD_MIN <= raw_pad <= AXIS_LABEL_PAD_MAX:
+                stored_cross = baseline_cross
+            else:
+                stored_cross = effective_cross - self._axis_label_pad_delta_fraction(
+                    axis_key,
+                    settings,
+                )
+        else:
+            stored_cross = self._stored_axis_label_cross_from_effective(
+                axis_key,
+                settings,
+                left,
+                top,
+            )
         if axis_name == "x":
             settings.axis_label_along = clamp_fraction(left)
-            settings.axis_label_cross = cross
+            settings.axis_label_cross = stored_cross
         else:
             settings.axis_label_along = clamp_fraction(1.0 - top)
-            settings.axis_label_cross = cross
+            settings.axis_label_cross = stored_cross
         settings.axis_label_position = "manual"
+        axes = self.axis_axes.get(axis_key, self.axes)
+        if axis_name == "x":
+            axes.xaxis.labelpad = settings.axis_label_pad
+        else:
+            axes.yaxis.labelpad = settings.axis_label_pad
 
     def _artist_center_left_top(
         self,
@@ -3276,6 +3440,24 @@ class ChartCanvas(FigureCanvas):
         delta_pixels = delta_points * self.figure.dpi / 72.0
         direction = 1.0 if axis_key.endswith("_secondary") else -1.0
         return direction * (delta_pixels / axis_pixels)
+
+    def _axis_label_pad_from_cross_delta(
+        self,
+        axis_key: str,
+        delta_fraction: float,
+    ) -> float | None:
+        """Convert cross-axis delta from baseline 4pt position back to points."""
+
+        axes = self.axis_axes.get(axis_key, self.axes)
+        bbox = axes.bbox
+        axis_name = axis_dimension(axis_key)
+        axis_pixels = float(bbox.height if axis_name == "x" else bbox.width)
+        if axis_pixels <= 0 or self.figure.dpi <= 0:
+            return None
+        direction = 1.0 if axis_key.endswith("_secondary") else -1.0
+        delta_pixels = direction * float(delta_fraction) * axis_pixels
+        delta_points = delta_pixels * 72.0 / float(self.figure.dpi)
+        return 4.0 + delta_points
 
     def _apply_chart_font(self, chart: ChartModel | None) -> None:
         """Apply the chart's font family and matching mathtext fontset."""
