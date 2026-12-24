@@ -35,3 +35,7 @@ figset "C:\path\to\chart1.json" "C:\path\to\chart2.json"
 ```powershell
 python -u tests/test_studio_core.py -v
 ```
+
+## License
+
+`figset` is licensed under the [MIT License](LICENSE). Third-party dependencies such as PySide6 (LGPL-3.0) and matplotlib remain under their respective licenses.

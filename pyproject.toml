@@ -7,6 +7,7 @@ name = "figset"
 version = "0.1.0"
 description = "figset: Streamlined PySide6 and matplotlib studio for styling Excel chart JSONs and exporting clean SVGs."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "PySide6>=6.6",
