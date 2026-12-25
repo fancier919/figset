@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- figset editorial 'F' badge (white card, deep navy border, blue bar, vermilion dot) -->
+  <rect x="10" y="10" width="236" height="236" rx="48" fill="#FFFFFF" stroke="#0F172A" stroke-width="14" />
+
+  <!-- Accent baseline -->
+  <rect x="58" y="182" width="140" height="22" rx="11" fill="#2563EB" />
+
+  <!-- Bold geometric 'F' -->
+  <rect x="58" y="52" width="36" height="114" rx="10" fill="#0F172A" />
+  <rect x="58" y="52" width="110" height="34" rx="10" fill="#0F172A" />
+  <rect x="58" y="104" width="78" height="30" rx="10" fill="#0F172A" />
+
+  <!-- Vermilion dot accent -->
+  <circle cx="180" cy="134" r="20" fill="#EA580C" />
+</svg>

@@ -62,7 +62,7 @@ from .style_recipes import (
     load_user_config,
     save_user_config,
 )
-from .theme import studio_stylesheet
+from .theme import load_app_icon, studio_stylesheet
 from .widgets import NoWheelComboBox, SegmentedControl, ToastBanner
 
 
@@ -98,6 +98,9 @@ class FigSetStudioWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("figset")
+        icon = load_app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(1380, 840)
         self.setAcceptDrops(True)
 

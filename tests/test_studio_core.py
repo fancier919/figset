@@ -2151,6 +2151,42 @@ def create_plugin():
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_app_icon_assets_and_window_icon(self) -> None:
+        import struct
+        from figset.theme import load_app_icon
+
+        app = ensure_qapp()
+        assets_dir = ROOT / "src" / "figset" / "assets"
+        svg_path = assets_dir / "app_icon.svg"
+        ico_path = assets_dir / "app_icon.ico"
+        self.assertTrue(svg_path.exists())
+        self.assertTrue(ico_path.exists())
+
+        ico_bytes = ico_path.read_bytes()
+        reserved, img_type, count = struct.unpack("<HHH", ico_bytes[:6])
+        self.assertEqual((reserved, img_type, count), (0, 1, 7))
+        sizes = []
+        for idx in range(count):
+            entry = ico_bytes[6 + idx * 16 : 6 + (idx + 1) * 16]
+            w = 256 if entry[0] == 0 else entry[0]
+            h = 256 if entry[1] == 0 else entry[1]
+            self.assertEqual(w, h)
+            sizes.append(w)
+        self.assertEqual(sorted(sizes), [16, 24, 32, 48, 64, 128, 256])
+
+        icon = load_app_icon()
+        self.assertFalse(icon.isNull())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                self.assertFalse(window.windowIcon().isNull())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

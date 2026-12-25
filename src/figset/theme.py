@@ -4,6 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtGui import QIcon
+
+
+def load_app_icon() -> QIcon:
+    """Load the multi-resolution figset icon (ICO preferred, SVG fallback)."""
+
+    assets_dir = Path(__file__).resolve().parent / "assets"
+    ico_path = assets_dir / "app_icon.ico"
+    if ico_path.exists():
+        icon = QIcon(str(ico_path))
+        if not icon.isNull():
+            return icon
+    svg_path = assets_dir / "app_icon.svg"
+    if svg_path.exists():
+        return QIcon(str(svg_path))
+    return QIcon()
+
 
 def studio_stylesheet(font_stack: str) -> str:
     """Return the application-wide Qt stylesheet."""

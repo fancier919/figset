@@ -24,4 +24,4 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-figset = ["assets/*.svg"]
+figset = ["assets/*.svg", "assets/*.ico"]
