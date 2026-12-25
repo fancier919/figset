@@ -2187,6 +2187,414 @@ def create_plugin():
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_stacked_and_stacked100_bars_mapping_rendering_and_ui(self) -> None:
+        from matplotlib.patches import Rectangle
+
+        app = ensure_qapp()
+        mapper = ExcelChartMapper()
+        for excel_type, expected_kind, expected_placement in (
+            ("xlColumnStacked", "column", "stacked"),
+            ("xlColumnStacked100", "column", "stacked100"),
+            ("xlBarStacked", "bar", "stacked"),
+            ("xlBarStacked100", "bar", "stacked100"),
+        ):
+            payload = {
+                "UnifiedChartType": excel_type,
+                "Serieses": {
+                    "s1": {
+                        "Name": "A",
+                        "ChartType": excel_type,
+                        "Values": [10, 20, -5],
+                        "XValues": ["C1", "C2", "C3"],
+                    },
+                    "s2": {
+                        "Name": "B",
+                        "ChartType": excel_type,
+                        "Values": [30, 20, -15],
+                        "XValues": ["C1", "C2", "C3"],
+                    },
+                },
+            }
+            mapped = mapper.map(payload)
+            self.assertEqual(mapped.chart_type, expected_kind)
+            self.assertEqual(mapped.bar_placement, expected_placement)
+            restored = chart_from_app_state(chart_to_app_state(mapped))
+            self.assertEqual(restored.bar_placement, expected_placement)
+
+        # Verify cumulative positive & negative stacked column geometry
+        canvas = ChartCanvas()
+        try:
+            col_chart = ChartModel(
+                chart_type="column",
+                bar_placement="stacked",
+                x_mode="category",
+                coordinate_mode="category_x",
+                legend_visible=False,
+                series=[
+                    SeriesData(
+                        key="s1",
+                        name="S1",
+                        chart_type="xlColumnStacked",
+                        render_kind="column",
+                        x_values=["A", "B", "C"],
+                        y_values=[10.0, -4.0, 20.0],
+                        plot_order=1,
+                    ),
+                    SeriesData(
+                        key="s2",
+                        name="S2",
+                        chart_type="xlColumnStacked",
+                        render_kind="column",
+                        x_values=["A", "B", "C"],
+                        y_values=[15.0, -6.0, 30.0],
+                        plot_order=2,
+                    ),
+                ],
+            )
+            canvas.plot_chart(col_chart)
+            rects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(rects), 6)
+            # First series starts at 0; second stacks on positive or negative totals
+            self.assertAlmostEqual(rects[0].get_y(), 0.0)
+            self.assertAlmostEqual(rects[0].get_height(), 10.0)
+            self.assertAlmostEqual(rects[3].get_y(), 10.0)
+            self.assertAlmostEqual(rects[3].get_height(), 15.0)
+            self.assertAlmostEqual(rects[1].get_y(), 0.0)
+            self.assertAlmostEqual(rects[1].get_height(), -4.0)
+            self.assertAlmostEqual(rects[4].get_y(), -4.0)
+            self.assertAlmostEqual(rects[4].get_height(), -6.0)
+            y_lo, y_hi = canvas.axes.get_ylim()
+            self.assertLessEqual(y_lo, -10.0)
+            self.assertGreaterEqual(y_hi, 50.0)
+
+            # Verify 100%-stacked horizontal bar normalization, limits & % labels
+            bar100_chart = ChartModel(
+                chart_type="bar",
+                bar_placement="stacked100",
+                x_mode="category",
+                coordinate_mode="category_y",
+                legend_visible=False,
+                series=[
+                    SeriesData(
+                        key="s1",
+                        name="S1",
+                        chart_type="xlBarStacked100",
+                        render_kind="bar",
+                        x_values=["X", "Y"],
+                        y_values=[1.0, 3.0],
+                        plot_order=1,
+                    ),
+                    SeriesData(
+                        key="s2",
+                        name="S2",
+                        chart_type="xlBarStacked100",
+                        render_kind="bar",
+                        x_values=["X", "Y"],
+                        y_values=[3.0, 1.0],
+                        plot_order=2,
+                    ),
+                ],
+            )
+            canvas.plot_chart(bar100_chart)
+            brects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(brects), 4)
+            self.assertAlmostEqual(brects[0].get_x(), 0.0)
+            self.assertAlmostEqual(brects[0].get_width(), 25.0)
+            self.assertAlmostEqual(brects[2].get_x(), 25.0)
+            self.assertAlmostEqual(brects[2].get_width(), 75.0)
+            self.assertAlmostEqual(brects[1].get_width(), 75.0)
+            self.assertAlmostEqual(brects[3].get_x(), 75.0)
+            self.assertAlmostEqual(brects[3].get_width(), 25.0)
+            self.assertEqual(canvas.axes.get_xlim(), (0.0, 100.0))
+            fmt = canvas.axes.xaxis.get_major_formatter()
+            self.assertEqual(fmt(50.0, 0), "50%")
+
+            # UI: bar_placement_seg disabled on scatter, enabled on column/bar
+            with tempfile.TemporaryDirectory() as tmp:
+                window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+                try:
+                    window.show()
+                    scatter_chart = ChartModel(
+                        chart_type="scatter",
+                        series=[
+                            SeriesData(
+                                key="sc1",
+                                name="SC1",
+                                chart_type="xlXYScatter",
+                                render_kind="scatter",
+                                x_values=[1.0, 2.0],
+                                y_values=[3.0, 4.0],
+                            )
+                        ],
+                    )
+                    window.style_panel.populate(scatter_chart)
+                    self.assertFalse(window.style_panel.bar_placement_seg.isEnabled())
+
+                    window.style_panel.populate(col_chart)
+                    self.assertTrue(window.style_panel.bar_placement_seg.isEnabled())
+                    self.assertEqual(
+                        window.style_panel.bar_placement_seg.current(), "stacked"
+                    )
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                    app.processEvents()
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+
+    def test_color_swatch_stylesheet_scoped_and_dialog_buttons_sized(self) -> None:
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QDialogButtonBox
+        from figset.widgets import ColorSwatchButton
+
+        app = ensure_qapp()
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        swatch = ColorSwatchButton("#DC2626", host)
+        layout.addWidget(swatch)
+        css = swatch.styleSheet()
+        self.assertIn("ColorSwatchButton {", css)
+        self.assertNotIn("QPushButton {", css)
+
+        dialog = swatch._create_color_dialog(QColor("#DC2626"))
+        try:
+            self.assertIs(dialog.parentWidget(), host)
+            button_box = dialog.findChild(QDialogButtonBox)
+            self.assertIsNotNone(button_box)
+            assert button_box is not None
+            ok_btn = button_box.button(QDialogButtonBox.StandardButton.Ok)
+            cancel_btn = button_box.button(QDialogButtonBox.StandardButton.Cancel)
+            self.assertIsNotNone(ok_btn)
+            self.assertIsNotNone(cancel_btn)
+            assert ok_btn is not None and cancel_btn is not None
+            self.assertEqual(ok_btn.objectName(), "primaryAccentButton")
+            self.assertGreaterEqual(ok_btn.minimumWidth(), 96)
+            self.assertGreaterEqual(ok_btn.minimumHeight(), 34)
+            self.assertGreaterEqual(cancel_btn.minimumWidth(), 96)
+            self.assertGreaterEqual(cancel_btn.minimumHeight(), 34)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            host.close()
+            host.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+
+    def test_series_highlight_mutes_on_style_edit_and_restores_on_click(self) -> None:
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        samples = sorted(sample_dir.glob("*.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files(samples[:1])
+                doc = window.active_document()
+                assert doc is not None
+                s_key = doc.chart.series[0].key
+                series_aid = next(
+                    aid
+                    for aid, target in window.canvas.pick_targets.items()
+                    if target == ("series", s_key)
+                )
+
+                # Selecting a series shows the selection overlay and selects it in SeriesPanel
+                window.canvas._select_artist(series_aid)
+                window._on_canvas_selection_changed("Series 1", "series", s_key)
+                self.assertIn("selection", window.canvas._feedback.layers)
+                self.assertEqual(window.series_panel.current_series_key(), s_key)
+
+                # Editing the series style hides the highlight overlay even after redraw
+                doc.chart.series[0].line_width = 3.0
+                window._on_series_panel_chart_edited("線の太さを変更")
+                window._flush_pending_redraw()
+                self.assertNotIn("selection", window.canvas._feedback.layers)
+                self.assertEqual(window.series_panel.current_series_key(), s_key)
+
+                # Clicking a series on the canvas again shows the highlight overlay again
+                new_aid = next(
+                    aid
+                    for aid, target in window.canvas.pick_targets.items()
+                    if target == ("series", s_key)
+                )
+                window.canvas._select_artist(new_aid)
+                self.assertIn("selection", window.canvas._feedback.layers)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_bar_width_inner_group_gaps_and_grouped_stacked(self) -> None:
+        from matplotlib.patches import Rectangle
+
+        app = ensure_qapp()
+
+        def _make_bar_chart(placement: str, ys_list: list[list[float]], groups: list[int]) -> ChartModel:
+            series = [
+                SeriesData(
+                    key=f"s{i + 1}",
+                    name=f"S{i + 1}",
+                    chart_type="xlColumnClustered",
+                    render_kind="column",
+                    x_values=["Cat1"],
+                    y_values=ys,
+                    plot_order=i + 1,
+                    bar_group=g,
+                )
+                for i, (ys, g) in enumerate(zip(ys_list, groups))
+            ]
+            return ChartModel(
+                chart_type="column",
+                bar_placement=placement,  # type: ignore[arg-type]
+                bar_width_ratio=0.8,
+                bar_inner_gap=0.05,
+                bar_group_gap=0.5,
+                x_mode="category",
+                coordinate_mode="category_x",
+                legend_visible=False,
+                series=series,
+            )
+
+        # AppState round-trip and legacy defaults
+        chart = _make_bar_chart("grouped", [[10.0], [20.0], [15.0], [25.0]], [1, 1, 2, 2])
+        state = chart_to_app_state(chart)
+        restored = chart_from_app_state(state)
+        self.assertAlmostEqual(restored.bar_width_ratio, 0.8)
+        self.assertAlmostEqual(restored.bar_inner_gap, 0.05)
+        self.assertAlmostEqual(restored.bar_group_gap, 0.5)
+        self.assertEqual([s.bar_group for s in restored.series], [1, 1, 2, 2])
+
+        for key in ("bar_width_ratio", "bar_inner_gap", "bar_group_gap"):
+            state["Chart"].pop(key, None)
+        for item in state["Chart"]["series"]:
+            item.pop("bar_group", None)
+        legacy = chart_from_app_state(state)
+        self.assertAlmostEqual(legacy.bar_width_ratio, 0.8)
+        self.assertAlmostEqual(legacy.bar_inner_gap, 0.0)
+        self.assertAlmostEqual(legacy.bar_group_gap, 0.35)
+        self.assertEqual([s.bar_group for s in legacy.series], [1, 1, 1, 1])
+
+        canvas = ChartCanvas()
+        try:
+            # 1. Grouped with intra-group vs inter-group gap difference
+            canvas.plot_chart(chart)
+            rects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(rects), 4)
+            expected_w = 0.8 / (4 + 2 * 0.05 + 1 * 0.5)
+            for rect in rects:
+                self.assertAlmostEqual(rect.get_width(), expected_w, places=6)
+            gap_12 = rects[1].get_x() - (rects[0].get_x() + rects[0].get_width())
+            gap_23 = rects[2].get_x() - (rects[1].get_x() + rects[1].get_width())
+            gap_34 = rects[3].get_x() - (rects[2].get_x() + rects[2].get_width())
+            self.assertAlmostEqual(gap_12, 0.05 * expected_w, places=6)
+            self.assertAlmostEqual(gap_34, 0.05 * expected_w, places=6)
+            self.assertAlmostEqual(gap_23, 0.5 * expected_w, places=6)
+            self.assertGreater(gap_23, gap_12)
+            left_edge = rects[0].get_x()
+            right_edge = rects[3].get_x() + rects[3].get_width()
+            self.assertAlmostEqual((left_edge + right_edge) / 2.0, 1.0, places=6)
+
+            # 2. Grouped Stacked (2 side-by-side stacked pillars)
+            stacked_chart = _make_bar_chart("stacked", [[10.0], [20.0], [15.0], [25.0]], [1, 1, 2, 2])
+            canvas.plot_chart(stacked_chart)
+            srects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(srects), 4)
+            self.assertAlmostEqual(srects[0].get_x(), srects[1].get_x(), places=6)
+            self.assertAlmostEqual(srects[2].get_x(), srects[3].get_x(), places=6)
+            self.assertGreater(srects[2].get_x(), srects[0].get_x())
+            self.assertAlmostEqual(srects[0].get_y(), 0.0)
+            self.assertAlmostEqual(srects[0].get_height(), 10.0)
+            self.assertAlmostEqual(srects[1].get_y(), 10.0)
+            self.assertAlmostEqual(srects[1].get_height(), 20.0)
+            self.assertAlmostEqual(srects[2].get_y(), 0.0)
+            self.assertAlmostEqual(srects[2].get_height(), 15.0)
+            self.assertAlmostEqual(srects[3].get_y(), 15.0)
+            self.assertAlmostEqual(srects[3].get_height(), 25.0)
+
+            # 3. Grouped Stacked 100% (each pillar normalizes to 100%)
+            stacked100_chart = _make_bar_chart("stacked100", [[1.0], [3.0], [2.0], [2.0]], [1, 1, 2, 2])
+            canvas.plot_chart(stacked100_chart)
+            s100rects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(s100rects), 4)
+            self.assertAlmostEqual(s100rects[0].get_height(), 25.0, places=6)
+            self.assertAlmostEqual(s100rects[1].get_y(), 25.0, places=6)
+            self.assertAlmostEqual(s100rects[1].get_height(), 75.0, places=6)
+            self.assertAlmostEqual(s100rects[2].get_height(), 50.0, places=6)
+            self.assertAlmostEqual(s100rects[3].get_y(), 50.0, places=6)
+            self.assertAlmostEqual(s100rects[3].get_height(), 50.0, places=6)
+            self.assertAlmostEqual(s100rects[0].get_x(), s100rects[1].get_x(), places=6)
+            self.assertAlmostEqual(s100rects[2].get_x(), s100rects[3].get_x(), places=6)
+            self.assertGreater(s100rects[2].get_x(), s100rects[0].get_x())
+
+            # 4. Overlap respects bar_width_ratio
+            overlap_chart = _make_bar_chart("overlap", [[10.0], [20.0]], [1, 2])
+            overlap_chart.bar_width_ratio = 0.5
+            canvas.plot_chart(overlap_chart)
+            orects = [p for p in canvas.axes.patches if isinstance(p, Rectangle)]
+            self.assertEqual(len(orects), 2)
+            for rect in orects:
+                self.assertAlmostEqual(rect.get_width(), 0.5, places=6)
+                self.assertAlmostEqual(rect.get_x() + rect.get_width() / 2.0, 1.0, places=6)
+
+            # 5. UI enable/disable & editing in StylePanel and SeriesDetailDialog
+            with tempfile.TemporaryDirectory() as tmp:
+                window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+                try:
+                    window.show()
+                    scatter = ChartModel(
+                        chart_type="scatter",
+                        series=[
+                            SeriesData(
+                                key="sc1",
+                                name="SC1",
+                                chart_type="xlXYScatter",
+                                render_kind="scatter",
+                                x_values=[1.0, 2.0],
+                                y_values=[3.0, 4.0],
+                            )
+                        ],
+                    )
+                    window.style_panel.populate(scatter)
+                    self.assertFalse(window.style_panel.bar_width_spin.isEnabled())
+                    self.assertFalse(window.style_panel.bar_inner_gap_spin.isEnabled())
+                    self.assertFalse(window.style_panel.bar_group_gap_spin.isEnabled())
+                    window.series_detail_dialog.populate(scatter, "sc1")
+                    self.assertFalse(window.series_detail_dialog.bar_group_spin.isEnabled())
+
+                    window.style_panel.populate(chart)
+                    self.assertTrue(window.style_panel.bar_width_spin.isEnabled())
+                    self.assertTrue(window.style_panel.bar_inner_gap_spin.isEnabled())
+                    self.assertTrue(window.style_panel.bar_group_gap_spin.isEnabled())
+                    window.series_detail_dialog.populate(chart, "s1")
+                    self.assertTrue(window.series_detail_dialog.bar_group_spin.isEnabled())
+                    window.series_detail_dialog.bar_group_spin.setValue(3)
+                    self.assertEqual(chart.series[0].bar_group, 3)
+
+                    window.style_panel.bar_placement_seg.set_current("stacked")
+                    window.style_panel._on_bar_placement_changed("stacked")
+                    self.assertFalse(window.style_panel.bar_inner_gap_spin.isEnabled())
+                    self.assertTrue(window.style_panel.bar_group_gap_spin.isEnabled())
+
+                    window.style_panel.bar_placement_seg.set_current("overlap")
+                    window.style_panel._on_bar_placement_changed("overlap")
+                    self.assertFalse(window.style_panel.bar_inner_gap_spin.isEnabled())
+                    self.assertFalse(window.style_panel.bar_group_gap_spin.isEnabled())
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                    app.processEvents()
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

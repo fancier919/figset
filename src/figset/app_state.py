@@ -164,6 +164,9 @@ def chart_to_app_state(
             "unified_chart_type": chart.unified_chart_type,
             "chart_type": chart.chart_type,
             "bar_placement": chart.bar_placement,
+            "bar_width_ratio": chart.bar_width_ratio,
+            "bar_inner_gap": chart.bar_inner_gap,
+            "bar_group_gap": chart.bar_group_gap,
             "x_mode": chart.x_mode,
             "coordinate_mode": chart.coordinate_mode,
             "legend_visible": chart.legend_visible,
@@ -303,6 +306,16 @@ def chart_from_app_state(payload: dict[str, Any]) -> ChartModel:
         )
     coordinate_mode = _coordinate_mode_from_chart_fields(chart_type, x_mode)
 
+    raw_bar_placement = str(chart_data.get("bar_placement") or "grouped")
+    bar_placement = (
+        raw_bar_placement
+        if raw_bar_placement in {"grouped", "stacked", "stacked100", "overlap"}
+        else "grouped"
+    )
+    bar_width_ratio = max(0.15, min(1.0, float(chart_data.get("bar_width_ratio", 0.8))))
+    bar_inner_gap = max(0.0, min(0.8, float(chart_data.get("bar_inner_gap", 0.0))))
+    bar_group_gap = max(0.0, min(1.5, float(chart_data.get("bar_group_gap", 0.35))))
+
     return ChartModel(
         font_family=str(chart_data.get("font_family") or ""),
         title=str(chart_data.get("title") or ""),
@@ -314,7 +327,10 @@ def chart_from_app_state(payload: dict[str, Any]) -> ChartModel:
         title_y=float(chart_data.get("title_y", 0.96)),
         unified_chart_type=str(chart_data.get("unified_chart_type") or ""),
         chart_type=chart_type,  # type: ignore[arg-type]
-        bar_placement="overlap" if chart_data.get("bar_placement") == "overlap" else "grouped",
+        bar_placement=bar_placement,  # type: ignore[arg-type]
+        bar_width_ratio=bar_width_ratio,
+        bar_inner_gap=bar_inner_gap,
+        bar_group_gap=bar_group_gap,
         x_mode=x_mode,  # type: ignore[arg-type]
         coordinate_mode=coordinate_mode,  # type: ignore[arg-type]
         x_axis=dataclass_from_mapping(

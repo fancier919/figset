@@ -12,6 +12,7 @@ ScaleName = Literal["linear", "log"]
 RenderKind = Literal["line", "scatter", "column", "bar"]
 CoordinateMode = Literal["xy", "category_x", "category_y"]
 ChartTypeMode = Literal["scatter", "line", "column", "bar"]
+BarPlacementMode = Literal["grouped", "stacked", "stacked100", "overlap"]
 XValueMode = Literal["value", "category", "datetime"]
 TickMarkPosition = Literal["inside", "outside", "cross"]
 AxisLineStyle = Literal["solid", "dashed", "dotted", "dashdot"]
@@ -288,6 +289,7 @@ class SeriesData:
     legend_order: int = 1
     opacity: float = 1.0
     plot_order: int = 1
+    bar_group: int = 1
     layer: SeriesLayer = "normal"
     data_labels_visible: bool = False
     data_label_content: DataLabelContent = "y"
@@ -307,6 +309,7 @@ class SeriesData:
         """Assign durable IDs before any view filtering or reordering."""
 
         self.y_values = [float("nan") if value is None else value for value in self.y_values]
+        self.bar_group = max(1, min(8, int(self.bar_group)))
 
         count = min(len(self.x_values), len(self.y_values))
         if len(self.point_ids) == count and len(set(self.point_ids)) == count:
@@ -463,7 +466,10 @@ class ChartModel:
     title_y: float = 0.96
     unified_chart_type: str = ""
     chart_type: ChartTypeMode = "scatter"
-    bar_placement: Literal["grouped", "overlap"] = "grouped"
+    bar_placement: BarPlacementMode = "grouped"
+    bar_width_ratio: float = 0.8
+    bar_inner_gap: float = 0.0
+    bar_group_gap: float = 0.35
     x_mode: XValueMode = "value"
     coordinate_mode: CoordinateMode = "xy"
     x_axis: AxisSettings = field(default_factory=AxisSettings)

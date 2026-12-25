@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFrame,
     QGridLayout,
@@ -286,19 +288,39 @@ class ColorSwatchButton(QPushButton):
 
     def _apply_style(self) -> None:
         self.setStyleSheet(
-            f"QPushButton {{ background: {self._color}; border: 1px solid #94A3B8; "
+            f"ColorSwatchButton {{ background: {self._color}; border: 1px solid #94A3B8; "
             "border-radius: 5px; padding: 0; }"
-            "QPushButton:hover { border: 2px solid #2563EB; }"
+            "ColorSwatchButton:hover { border: 2px solid #2563EB; }"
         )
         self.setToolTip(self._color)
 
+    def _create_color_dialog(self, initial: QColor) -> QColorDialog:
+        dialog = QColorDialog(initial, self.window())
+        dialog.setWindowTitle("色を選択")
+        dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        button_box = dialog.findChild(QDialogButtonBox)
+        if button_box is not None:
+            ok_btn = button_box.button(QDialogButtonBox.StandardButton.Ok)
+            if ok_btn is not None:
+                ok_btn.setText("OK")
+                ok_btn.setObjectName("primaryAccentButton")
+                ok_btn.setMinimumSize(96, 34)
+                ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            cancel_btn = button_box.button(QDialogButtonBox.StandardButton.Cancel)
+            if cancel_btn is not None:
+                cancel_btn.setText("キャンセル")
+                cancel_btn.setMinimumSize(96, 34)
+                cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        return dialog
+
     def _pick_color(self) -> None:
-        initial = QColor(self._color)
-        chosen = QColorDialog.getColor(initial, self, "色を選択")
-        if chosen.isValid():
-            self._color = chosen.name()
-            self._apply_style()
-            self.color_changed.emit(self._color)
+        dialog = self._create_color_dialog(QColor(self._color))
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            chosen = dialog.selectedColor()
+            if chosen.isValid():
+                self._color = chosen.name()
+                self._apply_style()
+                self.color_changed.emit(self._color)
 
 
 class SegmentedControl(QFrame):

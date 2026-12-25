@@ -81,6 +81,18 @@ def feedback_sources(
 SELECTED_LINE_WIDTH_EXTRA = 0.8
 HOVER_LINE_WIDTH_EXTRA = 0.4
 
+# Subtle series-specific halo/ring styling so the true series style stays visible.
+SERIES_LINE_HALO_EXTRA_SELECTED = 4.6
+SERIES_LINE_HALO_EXTRA_HOVER = 3.2
+SERIES_LINE_HALO_ALPHA_SELECTED = 0.24
+SERIES_LINE_HALO_ALPHA_HOVER = 0.16
+SERIES_MARKER_RING_EXTRA_SELECTED = 3.2
+SERIES_MARKER_RING_EXTRA_HOVER = 2.0
+SERIES_MARKER_RING_ALPHA_SELECTED = 0.50
+SERIES_MARKER_RING_ALPHA_HOVER = 0.34
+SERIES_BAR_OUTLINE_ALPHA_SELECTED = 0.55
+SERIES_BAR_OUTLINE_ALPHA_HOVER = 0.35
+
 
 class HighlightOverlay(Artist):
     """Draw feedback from current artist geometry without mutating that artist."""
@@ -134,6 +146,9 @@ class HighlightOverlay(Artist):
         artist.draw(renderer)
 
     def _draw_trace(self, renderer: Any, source: Artist) -> None:
+        if self.target[0] == "series":
+            self._draw_series_trace(renderer, source)
+            return
         extra = SELECTED_LINE_WIDTH_EXTRA if self.selected else HOVER_LINE_WIDTH_EXTRA
         marker_extra = 2.4 if self.selected else 1.6
         if isinstance(source, Line2D):
@@ -191,6 +206,119 @@ class HighlightOverlay(Artist):
             trace.draw(renderer)
         else:
             self._draw_feedback_artist(trace, renderer)
+
+    def _draw_series_trace(self, renderer: Any, source: Artist) -> None:
+        halo_extra = (
+            SERIES_LINE_HALO_EXTRA_SELECTED if self.selected else SERIES_LINE_HALO_EXTRA_HOVER
+        )
+        halo_alpha = (
+            SERIES_LINE_HALO_ALPHA_SELECTED if self.selected else SERIES_LINE_HALO_ALPHA_HOVER
+        )
+        marker_ring_extra = (
+            SERIES_MARKER_RING_EXTRA_SELECTED if self.selected else SERIES_MARKER_RING_EXTRA_HOVER
+        )
+        marker_ring_alpha = (
+            SERIES_MARKER_RING_ALPHA_SELECTED if self.selected else SERIES_MARKER_RING_ALPHA_HOVER
+        )
+        bar_alpha = (
+            SERIES_BAR_OUTLINE_ALPHA_SELECTED if self.selected else SERIES_BAR_OUTLINE_ALPHA_HOVER
+        )
+
+        if isinstance(source, Line2D):
+            if source.get_linestyle() not in {"None", "none", "", " "}:
+                halo = Line2D(
+                    source.get_xdata(orig=False),
+                    source.get_ydata(orig=False),
+                    transform=source.get_transform(),
+                    linestyle="-",
+                    drawstyle=source.get_drawstyle(),
+                    linewidth=max(source.get_linewidth() + halo_extra, 4.5),
+                    solid_capstyle="round",
+                    solid_joinstyle="round",
+                    marker="None",
+                    color="#2563eb",
+                    alpha=halo_alpha,
+                )
+                halo.set_snap(False)
+                halo.set_clip_on(source.get_clip_on())
+                halo.set_clip_box(source.get_clip_box())
+                halo.set_clip_path(source.get_clip_path())
+                halo.set_figure(self.figure)
+                halo.draw(renderer)
+            if source.get_marker() not in {"None", "none", "", " ", None}:
+                ring = Line2D(
+                    source.get_xdata(orig=False),
+                    source.get_ydata(orig=False),
+                    transform=source.get_transform(),
+                    linestyle="None",
+                    marker=source.get_marker(),
+                    markersize=source.get_markersize() + marker_ring_extra,
+                    markerfacecolor="none",
+                    markeredgecolor="#2563eb",
+                    markeredgewidth=1.1,
+                    alpha=marker_ring_alpha,
+                )
+                ring.set_snap(False)
+                ring.set_clip_on(source.get_clip_on())
+                ring.set_clip_box(source.get_clip_box())
+                ring.set_clip_path(source.get_clip_path())
+                ring.set_figure(self.figure)
+                ring.draw(renderer)
+        elif isinstance(source, PathCollection):
+            offsets = np.asarray(source.get_offsets())
+            paths = source.get_paths()
+            sizes = np.asarray(source.get_sizes())
+            if offsets.size == 0 or not paths:
+                return
+            if len(paths) == 1 and len(sizes) <= 1:
+                base_diameter = float(np.sqrt(sizes[0])) if len(sizes) else 6.0
+                trace = Line2D(
+                    offsets[:, 0],
+                    offsets[:, 1],
+                    transform=source.get_offset_transform(),
+                    linestyle="None",
+                    marker=paths[0],
+                    markersize=base_diameter + marker_ring_extra,
+                    markerfacecolor="none",
+                    markeredgecolor="#2563eb",
+                    markeredgewidth=1.1,
+                    alpha=marker_ring_alpha,
+                )
+                trace.set_snap(False)
+            else:
+                trace = PathCollection(
+                    paths,
+                    offsets=source.get_offsets(),
+                    offset_transform=source.get_offset_transform(),
+                    transform=source.get_transform(),
+                    facecolors="none",
+                    edgecolors="#2563eb",
+                    linewidths=1.1,
+                )
+                trace.set_figure(self.figure)
+                trace.set_sizes((np.sqrt(sizes) + marker_ring_extra) ** 2, dpi=self.figure.dpi)
+                trace.set_snap(False)
+                trace.set_alpha(marker_ring_alpha)
+            trace.set_clip_on(source.get_clip_on())
+            trace.set_clip_box(source.get_clip_box())
+            trace.set_clip_path(source.get_clip_path())
+            trace.set_figure(self.figure)
+            trace.draw(renderer)
+        elif isinstance(source, Patch):
+            outline = PathPatch(
+                source.get_path(),
+                transform=source.get_transform(),
+                fill=False,
+                edgecolor="#2563eb",
+                linewidth=1.4 if self.selected else 1.0,
+                linestyle=(0, (4, 2)),
+                alpha=bar_alpha,
+            )
+            outline.set_clip_on(source.get_clip_on())
+            outline.set_clip_box(source.get_clip_box())
+            outline.set_clip_path(source.get_clip_path())
+            outline.set_figure(self.figure)
+            outline.draw(renderer)
 
 
 class PreviewFeedback:

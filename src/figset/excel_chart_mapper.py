@@ -8,6 +8,7 @@ from .app_state import chart_from_app_state
 from .models import (
     AreaSettings,
     AxisSettings,
+    BarPlacementMode,
     ChartTypeMode,
     ChartModel,
     CoordinateMode,
@@ -22,8 +23,8 @@ class ExcelChartMapper:
     """Convert extracted Excel chart JSON into normalized chart models."""
 
     SCATTER_TYPES = {"xlXYScatter"}
-    COLUMN_TYPES = {"xlColumnClustered"}
-    BAR_TYPES = {"xlBarClustered"}
+    COLUMN_TYPES = {"xlColumnClustered", "xlColumnStacked", "xlColumnStacked100"}
+    BAR_TYPES = {"xlBarClustered", "xlBarStacked", "xlBarStacked100"}
 
     def map(self, payload: dict[str, Any]) -> ChartModel:
         """Create a :class:`ChartModel` from raw Excel chart JSON."""
@@ -47,6 +48,7 @@ class ExcelChartMapper:
             title_visible=bool(title),
             unified_chart_type=unified_type,
             chart_type=self.chart_type_to_chart_type(unified_type),
+            bar_placement=self.chart_type_to_bar_placement(unified_type),
             x_mode=self.chart_type_to_x_mode(unified_type),
             coordinate_mode=self.chart_type_to_coordinate_mode(unified_type),
             x_axis=self._axis_settings(payload, "x_primary"),
@@ -91,6 +93,13 @@ class ExcelChartMapper:
             and any(item.axis_group == "xlSecondary" for item in model.series)
         ):
             model.y_secondary_axis = AxisSettings()
+        if model.bar_placement == "grouped":
+            for item in model.series:
+                if item.render_kind in {"column", "bar"}:
+                    inferred = self.chart_type_to_bar_placement(item.chart_type)
+                    if inferred != "grouped":
+                        model.bar_placement = inferred
+                        break
 
         return model
 
@@ -192,6 +201,16 @@ class ExcelChartMapper:
         if isinstance(axes, dict) and axis_key in axes:
             return self._axis_settings(payload, axis_key)
         return None
+
+    @classmethod
+    def chart_type_to_bar_placement(cls, chart_type: str) -> BarPlacementMode:
+        """Infer bar stacking placement from an Excel chart type name."""
+
+        if chart_type.endswith("Stacked100"):
+            return "stacked100"
+        if chart_type.endswith("Stacked"):
+            return "stacked"
+        return "grouped"
 
     @classmethod
     def chart_type_to_render_kind(cls, chart_type: str) -> RenderKind:

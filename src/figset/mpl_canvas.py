@@ -115,6 +115,7 @@ class ChartCanvas(FigureCanvas):
         self.review_hidden_points = False
         self.selected_point_ids: set[str] = set()
         self._selected_target: tuple[str, str] | None = None
+        self._series_feedback_muted = False
         self._feedback = PreviewFeedback(self.figure)
         self._hover_cursor_active = False
         self._pending_hover_id: int | None = None
@@ -217,6 +218,7 @@ class ChartCanvas(FigureCanvas):
         self.resolved_axis_limits: dict[str, tuple[float, float]] = {}
         self.last_post_command_errors: list[str] = []
         self._bar_visible_series: set[str] | None = None
+        self._bar_stack_plan: dict[str, tuple[list[float], list[float]]] = {}
         self._style_axes()
 
     def set_preview_zoom(self, zoom: float) -> None:
@@ -318,6 +320,7 @@ class ChartCanvas(FigureCanvas):
         self._register_artist(self.figure.patch, "ChartArea", "chart", "")
         self._make_pickable(self.axes.patch, "PlotArea", "plot", "")
 
+        self._bar_visible_series = requested_visible
         self._configure_chart_axes(chart)
         legend_entries = self._draw_all_series(chart, requested_visible)
         self._apply_category_axes(chart)
@@ -409,6 +412,7 @@ class ChartCanvas(FigureCanvas):
     ) -> list[tuple[SeriesData, Any, str]]:
         ordered_series = sorted(chart.series, key=lambda item: item.plot_order)
         self._bar_visible_series = requested_visible
+        self._bar_stack_plan, _ = self._compute_bar_stack_plan(chart, requested_visible)
         legend_entries: list[tuple[SeriesData, Any, str]] = []
         for series in ordered_series:
             if series.is_filtered or series.key not in requested_visible:
@@ -1103,6 +1107,9 @@ class ChartCanvas(FigureCanvas):
         common["alpha"] = alpha
 
         result: Any
+        stacked_label_x: list[Any] | None = None
+        stacked_label_y: list[float] | None = None
+        stacked_value_labels: list[float] | None = None
         if render_kind == "scatter" and not series.line_visible:
             if marker is None:
                 return None
@@ -1124,12 +1131,65 @@ class ChartCanvas(FigureCanvas):
             self._register_artist(artist, label, "series", series.key)
             result = artist
         elif render_kind in {"column", "bar"}:
-            if render_kind == "column":
+            stack_entry = self._bar_stack_plan.get(series.key)
+            if stack_entry is not None:
+                bases, heights = stack_entry
+                stacked_tips = [
+                    b + h if math.isfinite(h) else float("nan")
+                    for b, h in zip(bases, heights)
+                ]
+                label_anchors = [
+                    b + h * 0.5
+                    if (math.isfinite(h) and series.data_label_position == "center")
+                    else (b + h if math.isfinite(h) else float("nan"))
+                    for b, h in zip(bases, heights)
+                ]
+                if render_kind == "column":
+                    bars = axes.bar(
+                        x_plot,
+                        heights,
+                        width=bar_width,
+                        bottom=bases,
+                        **common,
+                    )
+                    pick_prefix = f"{label} / 棒 "
+                    for i, x, tip in zip(source_indices, x_plot, stacked_tips):
+                        point_id = series.point_ids[i]
+                        self._point_locations[point_id] = (
+                            axes,
+                            x,
+                            tip,
+                            point_id in chart.data.hidden_points,
+                        )
+                    stacked_label_x = x_plot
+                    stacked_label_y = label_anchors
+                else:
+                    bars = axes.barh(
+                        y_plot,
+                        heights,
+                        height=bar_width,
+                        left=bases,
+                        **common,
+                    )
+                    pick_prefix = f"{label} / 横棒 "
+                    for i, y, tip in zip(source_indices, y_plot, stacked_tips):
+                        point_id = series.point_ids[i]
+                        self._point_locations[point_id] = (
+                            axes,
+                            tip,
+                            y,
+                            point_id in chart.data.hidden_points,
+                        )
+                    stacked_label_x = label_anchors
+                    stacked_label_y = y_plot
+                if chart.bar_placement == "stacked100":
+                    stacked_value_labels = heights
+            elif render_kind == "column":
                 bars = axes.bar(x_plot, y_plot, width=bar_width, **common)
-                pick_prefix = f"{label} / 譽・"
+                pick_prefix = f"{label} / 棒 "
             else:
                 bars = axes.barh(y_plot, x_plot, height=bar_width, **common)
-                pick_prefix = f"{label} / 讓ｪ譽・"
+                pick_prefix = f"{label} / 横棒 "
             for index, bar in enumerate(bars):
                 self._point_bars[id(bar)] = series.point_ids[source_indices[index]]
                 self._make_pickable(
@@ -1178,37 +1238,219 @@ class ChartCanvas(FigureCanvas):
                     bridge.set_gid(f"hidden_connection_{series.key}_{start}_{end}")
             result = line
 
-        self._draw_data_labels(series, axes, x_plot, y_plot, x_values, y_values)
-        self._draw_callout_label(series, axes, x_plot, y_plot)
+        if stacked_label_x is not None and stacked_label_y is not None:
+            self._draw_data_labels(
+                series,
+                axes,
+                stacked_label_x,
+                stacked_label_y,
+                x_values,
+                stacked_value_labels if stacked_value_labels is not None else y_values,
+            )
+            callout_x = x_plot if render_kind == "column" else stacked_tips
+            callout_y = stacked_tips if render_kind == "column" else y_plot
+            self._draw_callout_label(series, axes, callout_x, callout_y)
+        else:
+            self._draw_data_labels(series, axes, x_plot, y_plot, x_values, y_values)
+            self._draw_callout_label(series, axes, x_plot, y_plot)
         return result
+
+    @staticmethod
+    def _bar_stack_position_key(value: Any) -> Any:
+        """Return a stable dict key for stacking bars at the same coordinate."""
+        if isinstance(value, (int, float, np.number)):
+            fval = float(value)
+            if math.isfinite(fval):
+                return round(fval, 9)
+        return value
+
+    def _compute_bar_stack_plan(
+        self,
+        chart: ChartModel,
+        visible_series: set[str] | None,
+    ) -> tuple[
+        dict[str, tuple[list[float], list[float]]],
+        dict[tuple[bool, str], tuple[float, float]],
+    ]:
+        """Compute cumulative (bases, heights) per bar/column series and axis extents."""
+        if chart.bar_placement not in {"stacked", "stacked100"}:
+            return {}, {}
+
+        entries: list[tuple[SeriesData, str, tuple[str, str, str, int], list[Any], list[Any]]] = []
+        for series in sorted(chart.series, key=lambda item: item.plot_order):
+            if series.is_filtered:
+                continue
+            if visible_series is not None and series.key not in visible_series:
+                continue
+            render_kind = self._effective_render_kind(chart, series)
+            if render_kind not in {"column", "bar"}:
+                continue
+            x_values, y_values, _ = point_values(chart, series)
+            if not y_values:
+                continue
+            x_plot, y_plot = self._plot_values(chart, render_kind, x_values, y_values, series)
+            positions = x_plot if render_kind == "column" else y_plot
+            raw_heights = y_plot if render_kind == "column" else x_plot
+            group_key = (
+                series.axis_group,
+                render_kind,
+                category_group(chart, series),
+                max(1, int(series.bar_group)),
+            )
+            entries.append((series, render_kind, group_key, positions, raw_heights))
+
+        if not entries:
+            return {}, {}
+
+        totals: dict[tuple[tuple[str, str, str, int], Any], float] = {}
+        if chart.bar_placement == "stacked100":
+            for _series, _kind, group_key, positions, raw_heights in entries:
+                for pos, raw in zip(positions, raw_heights):
+                    if isinstance(raw, (int, float, np.number)) and math.isfinite(float(raw)):
+                        pos_key = self._bar_stack_position_key(pos)
+                        tkey = (group_key, pos_key)
+                        totals[tkey] = totals.get(tkey, 0.0) + abs(float(raw))
+
+        pos_running: dict[tuple[str, str, str, int], dict[Any, float]] = {}
+        neg_running: dict[tuple[str, str, str, int], dict[Any, float]] = {}
+        plan: dict[str, tuple[list[float], list[float]]] = {}
+        axis_extents: dict[tuple[bool, str], tuple[float, float]] = {}
+
+        for series, render_kind, group_key, positions, raw_heights in entries:
+            group_pos = pos_running.setdefault(group_key, {})
+            group_neg = neg_running.setdefault(group_key, {})
+            is_secondary = series.axis_group == "xlSecondary"
+            value_dim = "y" if render_kind == "column" else "x"
+            extent_key = (is_secondary, value_dim)
+            bases: list[float] = []
+            heights: list[float] = []
+            for pos, raw in zip(positions, raw_heights):
+                if not isinstance(raw, (int, float, np.number)) or not math.isfinite(float(raw)):
+                    bases.append(0.0)
+                    heights.append(float("nan"))
+                    continue
+                pos_key = self._bar_stack_position_key(pos)
+                if chart.bar_placement == "stacked100":
+                    total = totals.get((group_key, pos_key), 0.0)
+                    val = (float(raw) / total * 100.0) if total > 0.0 else 0.0
+                else:
+                    val = float(raw)
+                if val >= 0.0:
+                    base = group_pos.get(pos_key, 0.0)
+                    top = base + val
+                    group_pos[pos_key] = top
+                else:
+                    base = group_neg.get(pos_key, 0.0)
+                    top = base + val
+                    group_neg[pos_key] = top
+                bases.append(base)
+                heights.append(val)
+                prev = axis_extents.get(extent_key)
+                lo = min(0.0, top)
+                hi = max(0.0, top)
+                if prev is None:
+                    axis_extents[extent_key] = (lo, hi)
+                else:
+                    axis_extents[extent_key] = (min(prev[0], lo), max(prev[1], hi))
+            plan[series.key] = (bases, heights)
+
+        return plan, axis_extents
+
+    def _is_stacked100_value_axis(
+        self,
+        chart: ChartModel,
+        axis_key: str,
+        visible_series: set[str] | None = None,
+    ) -> bool:
+        """Return whether axis_key is the value axis of a 100% stacked bar/column series."""
+        if chart.bar_placement != "stacked100":
+            return False
+        is_secondary = axis_key.endswith("_secondary")
+        expected_kind = "bar" if axis_dimension(axis_key) == "x" else "column"
+        for series in chart.series:
+            if series.is_filtered:
+                continue
+            if visible_series is not None and series.key not in visible_series:
+                continue
+            if (series.axis_group == "xlSecondary") != is_secondary:
+                continue
+            if self._effective_render_kind(chart, series) == expected_kind:
+                return True
+        return False
 
     def _bar_geometry(
         self, chart: ChartModel, series: SeriesData, render_kind: str,
     ) -> tuple[float, float]:
-        """Reserve a stable slot per visible series, including missing points."""
-        if render_kind not in {"column", "bar"} or chart.bar_placement == "overlap":
-            return 0.8, 0.0
+        """Reserve a stable slot per visible series, supporting width, gaps, and bar groups."""
+        total_span = max(0.15, min(1.0, float(chart.bar_width_ratio)))
+        if render_kind not in {"column", "bar"}:
+            return total_span, 0.0
         visible = (
             self._bar_visible_series
             if self._bar_visible_series is not None
             else {item.key for item in chart.series}
         )
-        peers = [s for s in sorted(chart.series, key=lambda s: s.plot_order)
-                 if not s.is_filtered
-                 and s.key in visible
-                 and category_group(chart, s) == category_group(chart, series)
-                 and self._effective_render_kind(chart, s) == render_kind]
-        keys = [s.key for s in peers]
-        if series.key not in keys:
-            return 0.8, 0.0
-        width = 0.8 / len(peers)
-        if chart.x_mode == "datetime":
-            coordinates = sorted({date_coordinate(x, chart.data.date_encoding)
-                                  for s in peers for x in s.x_values
-                                  if math.isfinite(date_coordinate(x, chart.data.date_encoding))})
+        peers = [
+            s
+            for s in sorted(chart.series, key=lambda s: s.plot_order)
+            if not s.is_filtered
+            and s.key in visible
+            and category_group(chart, s) == category_group(chart, series)
+            and self._effective_render_kind(chart, s) == render_kind
+        ]
+        if chart.x_mode == "datetime" and peers:
+            coordinates = sorted({
+                date_coordinate(x, chart.data.date_encoding)
+                for s in peers
+                for x in s.x_values
+                if math.isfinite(date_coordinate(x, chart.data.date_encoding))
+            })
             spacing = min((b - a for a, b in zip(coordinates, coordinates[1:])), default=1.0)
-            width *= spacing
-        return width, (keys.index(series.key) - (len(peers) - 1) / 2) * width
+            total_span *= spacing
+        if chart.bar_placement == "overlap" or series.key not in {s.key for s in peers}:
+            return total_span, 0.0
+
+        def _norm_group(item: SeriesData) -> int:
+            return max(1, int(item.bar_group))
+
+        ordered_groups = sorted({_norm_group(s) for s in peers})
+        inner_gap = max(0.0, min(0.8, float(chart.bar_inner_gap)))
+        group_gap = max(0.0, min(1.5, float(chart.bar_group_gap)))
+
+        if chart.bar_placement in {"stacked", "stacked100"}:
+            group_count = len(ordered_groups)
+            if group_count <= 1:
+                return total_span, 0.0
+            total_units = group_count + (group_count - 1) * group_gap
+            width = total_span / total_units
+            g_idx = ordered_groups.index(_norm_group(series))
+            center = width * 0.5 + g_idx * width * (1.0 + group_gap)
+            return width, center - total_span * 0.5
+
+        ordered_slots = [
+            (g, s)
+            for g in ordered_groups
+            for s in peers
+            if _norm_group(s) == g
+        ]
+        slot_count = len(ordered_slots)
+        group_count = len(ordered_groups)
+        total_units = (
+            slot_count
+            + (slot_count - group_count) * inner_gap
+            + (group_count - 1) * group_gap
+        )
+        width = total_span / total_units
+        center = width * 0.5
+        prev_group = ordered_slots[0][0]
+        for idx, (g, s) in enumerate(ordered_slots):
+            if idx > 0:
+                gap = inner_gap if g == prev_group else group_gap
+                center += width * (1.0 + gap)
+                prev_group = g
+            if s.key == series.key:
+                return width, center - total_span * 0.5
+        return width, 0.0
 
     def _plot_values(
         self,
@@ -3147,6 +3389,7 @@ class ChartCanvas(FigureCanvas):
 
     def _select_artist(self, artist_id: int) -> None:
         self._clear_hover()
+        self._series_feedback_muted = False
         self._selected_id = artist_id
         self._selected_target = self.pick_targets.get(artist_id)
         self._update_selection_feedback()
@@ -3159,6 +3402,7 @@ class ChartCanvas(FigureCanvas):
         self._finish_position_animation()
         self._set_hover_cursor(False)
         self._clear_hover()
+        self._series_feedback_muted = False
         self._selected_id = None
         self._selected_target = None
         self._drag_target = None
@@ -3167,6 +3411,20 @@ class ChartCanvas(FigureCanvas):
         self._update_selection_feedback()
         self.selection_cleared.emit()
         self.draw_idle()
+
+    def mute_series_selection_feedback(self) -> bool:
+        """Hide canvas selection highlight for series targets while keeping selection state."""
+        if self._selected_target is not None and self._selected_target[0] in {
+            "series",
+            "series_label",
+            "series_callout",
+        }:
+            self._series_feedback_muted = True
+            changed = self._feedback.clear("selection")
+            if changed:
+                self.draw_idle()
+            return True
+        return False
 
     def _restore_selected_artist(self) -> None:
         """Restore selection after a full redraw rebuilt artist instances."""
@@ -3193,6 +3451,14 @@ class ChartCanvas(FigureCanvas):
     def _update_selection_feedback(self) -> None:
         """Refresh preview-only feedback for the selected editing target."""
 
+        if (
+            self._series_feedback_muted
+            and self._selected_target is not None
+            and self._selected_target[0]
+            in {"series", "series_label", "series_callout"}
+        ):
+            self._feedback.clear("selection")
+            return
         self._show_feedback("selection", self._selected_id)
 
     def _suspend_feedback(self) -> None:
@@ -3321,18 +3587,35 @@ class ChartCanvas(FigureCanvas):
         axes = self.axis_axes[axis_key]
         axis_name = axis_dimension(axis_key)
         scale = axes.get_xscale() if axis_name == "x" else axes.get_yscale()
+        is_stacked100_pct = (
+            self._chart_model is not None
+            and self._is_stacked100_value_axis(
+                self._chart_model,
+                axis_key,
+                self._bar_visible_series,
+            )
+            and axis_settings.number_format == "auto"
+            and not axis_settings.unit_suffix
+        )
         should_format = needs_custom_number_format(axis_settings, scale)
-        if not should_format:
+        if not should_format and not is_stacked100_pct:
             return
 
-        formatter = FuncFormatter(
-            lambda value, pos: format_tick_label(
-                value,
-                pos,
-                axis_settings,
-                scale,
+        if is_stacked100_pct:
+            def _format_stacked100(value: float, pos: int) -> str:
+                text = format_tick_label(value, pos, axis_settings, scale)
+                return f"{text}%" if text else ""
+
+            formatter = FuncFormatter(_format_stacked100)
+        else:
+            formatter = FuncFormatter(
+                lambda value, pos: format_tick_label(
+                    value,
+                    pos,
+                    axis_settings,
+                    scale,
+                )
             )
-        )
         if axis_name == "x":
             axes.xaxis.set_major_formatter(formatter)
         else:
@@ -3949,6 +4232,21 @@ class ChartCanvas(FigureCanvas):
         visible_extent = self._visible_axis_extent(chart, visible_series, axis_key)
         if visible_extent is None and axis_key in self._previous_axis_limits:
             return self._previous_axis_limits[axis_key]
+        if (
+            self._is_stacked100_value_axis(chart, axis_key, visible_series)
+            and axis.scale == "linear"
+            and visible_extent is not None
+        ):
+            default_min = 0.0 if visible_extent[0] >= -1e-6 else max(-100.0, visible_extent[0])
+            default_max = (
+                100.0
+                if visible_extent[1] <= 100.0 + 1e-6 and visible_extent[1] > 0.0
+                else visible_extent[1]
+            )
+            return (
+                axis.minimum if axis.minimum is not None else default_min,
+                axis.maximum if axis.maximum is not None else default_max,
+            )
         if axis.auto_range_mode != "nice" or axis.scale != "linear":
             if (
                 axis.scale == "linear"
@@ -4013,6 +4311,12 @@ class ChartCanvas(FigureCanvas):
         values: list[float] = []
         axis_name = axis_dimension(axis_key)
         is_secondary = axis_key.endswith("_secondary")
+        stack_extents: dict[tuple[bool, str], tuple[float, float]] = {}
+        if chart.bar_placement in {"stacked", "stacked100"}:
+            _, stack_extents = self._compute_bar_stack_plan(chart, visible_series)
+            stacked_range = stack_extents.get((is_secondary, axis_name))
+            if stacked_range is not None:
+                values.extend((stacked_range[0], stacked_range[1]))
         for series in chart.series:
             if series.is_filtered:
                 continue
@@ -4020,10 +4324,16 @@ class ChartCanvas(FigureCanvas):
                 continue
             if (series.axis_group == "xlSecondary") != is_secondary:
                 continue
+            render_kind = self._effective_render_kind(chart, series)
+            if (
+                chart.bar_placement in {"stacked", "stacked100"}
+                and render_kind in {"column", "bar"}
+                and ("y" if render_kind == "column" else "x") == axis_name
+            ):
+                continue
             x_values, y_values, _indices = point_values(chart, series)
             if not y_values:
                 continue
-            render_kind = self._effective_render_kind(chart, series)
             x_plot, y_plot = self._plot_values(
                 chart,
                 render_kind,

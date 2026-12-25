@@ -190,6 +190,13 @@ def studio_stylesheet(font_stack: str) -> str:
         border-color: #E2E8F0;
     }
 
+    QDialogButtonBox QPushButton {
+        min-width: 88px;
+        min-height: 32px;
+        padding: 6px 16px;
+        font-weight: 600;
+    }
+
     QPushButton#primaryAccentButton {
         background: #2563EB;
         border: 1px solid #1D4ED8;

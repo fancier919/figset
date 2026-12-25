@@ -483,7 +483,7 @@ class FigSetStudioWindow(QMainWindow):
         )
         self.legend_detail_dialog = LegendDetailDialog(parent=self)
 
-        self.style_panel.chart_edited.connect(self._on_chart_edited)
+        self.style_panel.chart_edited.connect(self._on_style_panel_chart_edited)
         self.style_panel.plot_lock_toggled.connect(self._on_plot_lock_toggled)
         self.style_panel.fit_chart_requested.connect(self._on_fit_chart_requested)
         self.style_panel.recipe_applied.connect(self._apply_named_recipe)
@@ -907,7 +907,16 @@ class FigSetStudioWindow(QMainWindow):
         doc = self.active_document()
         if doc is None:
             return
+        self.canvas.mute_series_selection_feedback()
         self._record_edit(doc, sync_panels=False)
+
+    def _on_style_panel_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None and self.series_detail_dialog.isVisible():
+            self.series_detail_dialog.populate(
+                doc.chart, self.series_panel.current_series_key()
+            )
 
     def _on_axis_panel_chart_edited(self, description: str) -> None:
         self._on_chart_edited(description)
@@ -939,6 +948,7 @@ class FigSetStudioWindow(QMainWindow):
         self._on_chart_edited(description)
         doc = self.active_document()
         if doc is not None:
+            self.style_panel.sync_bar_placement_enabled(doc.chart)
             self.series_detail_dialog.populate(
                 doc.chart, self.series_panel.current_series_key()
             )
@@ -947,6 +957,7 @@ class FigSetStudioWindow(QMainWindow):
         self._on_chart_edited(description)
         doc = self.active_document()
         if doc is not None:
+            self.style_panel.sync_bar_placement_enabled(doc.chart)
             self.series_panel.populate(doc.chart, doc.visible_series)
 
     def _on_series_panel_selected(self, series_key: str) -> None:

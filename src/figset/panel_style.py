@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .models import ChartModel
 from .plot_geometry import resolved_plot_rect_px
+from .series_types import effective_render_kind
 from .style_recipes import (
     BUILTIN_PLOT_AREA_PRESETS,
     apply_global_font_settings,
@@ -255,6 +256,56 @@ class StyleFramePanel(QWidget):
         )
         self.chart_type_seg.changed.connect(self._on_chart_type_changed)
         basic_card.add_row("種別", self.chart_type_seg, label_width=76)
+
+        self.bar_placement_seg = SegmentedControl(
+            [
+                ("grouped", "集合"),
+                ("stacked", "積み上げ"),
+                ("stacked100", "100%積上"),
+                ("overlap", "重ね"),
+            ]
+        )
+        self.bar_placement_seg.changed.connect(self._on_bar_placement_changed)
+        basic_card.add_row("棒の配置", self.bar_placement_seg, label_width=76)
+
+        self.bar_width_spin = NoWheelSpinBox()
+        self.bar_width_spin.setRange(15, 100)
+        self.bar_width_spin.setSuffix("%")
+        self.bar_width_spin.set_step_profile(5, fine=1, coarse=10)
+        self.bar_width_spin.setFixedWidth(74)
+        self.bar_width_spin.setToolTip("カテゴリ1枠に対する棒全体の占有幅（%）")
+        self.bar_width_spin.valueChanged.connect(self._on_bar_dimensions_changed)
+        bar_width_hint = QLabel("カテゴリ占有率")
+        bar_width_hint.setObjectName("mutedHint")
+        basic_card.add_row("棒の幅", self.bar_width_spin, bar_width_hint, label_width=76)
+
+        self.bar_inner_gap_spin = NoWheelSpinBox()
+        self.bar_inner_gap_spin.setRange(0, 80)
+        self.bar_inner_gap_spin.setSuffix("%")
+        self.bar_inner_gap_spin.set_step_profile(5, fine=1, coarse=10)
+        self.bar_inner_gap_spin.setFixedWidth(68)
+        self.bar_inner_gap_spin.setToolTip(
+            "集合時、同じグループ内の棒どうしの間隔（棒幅比 %）"
+        )
+        self.bar_inner_gap_spin.valueChanged.connect(self._on_bar_dimensions_changed)
+
+        self.bar_group_gap_spin = NoWheelSpinBox()
+        self.bar_group_gap_spin.setRange(0, 150)
+        self.bar_group_gap_spin.setSuffix("%")
+        self.bar_group_gap_spin.set_step_profile(5, fine=1, coarse=15)
+        self.bar_group_gap_spin.setFixedWidth(72)
+        self.bar_group_gap_spin.setToolTip(
+            "異なる棒グループ間の間隔（棒幅比 %）。系列詳細で「棒グループ」を分けると適用されます"
+        )
+        self.bar_group_gap_spin.valueChanged.connect(self._on_bar_dimensions_changed)
+        basic_card.add_row(
+            "棒の間隔",
+            ScrubLabel("内", self.bar_inner_gap_spin),
+            self.bar_inner_gap_spin,
+            ScrubLabel("群間", self.bar_group_gap_spin),
+            self.bar_group_gap_spin,
+            label_width=76,
+        )
         root.addWidget(basic_card)
 
         # 4. Style Recipes
@@ -382,6 +433,11 @@ class StyleFramePanel(QWidget):
             self.title_visible_check.setChecked(chart.title_visible)
             self.title_edit.setText(chart.title)
             self.chart_type_seg.set_current(chart.chart_type)
+            self.bar_placement_seg.set_current(chart.bar_placement)
+            self.bar_width_spin.setValue(int(round(chart.bar_width_ratio * 100)))
+            self.bar_inner_gap_spin.setValue(int(round(chart.bar_inner_gap * 100)))
+            self.bar_group_gap_spin.setValue(int(round(chart.bar_group_gap * 100)))
+            self.sync_bar_placement_enabled(chart)
             self._update_recipe_buttons()
         finally:
             self._syncing = False
@@ -494,7 +550,39 @@ class StyleFramePanel(QWidget):
             self._chart.coordinate_mode = "xy"
         for series in self._chart.series:
             series.type_override = False
+        self.sync_bar_placement_enabled(self._chart)
         self.chart_edited.emit("グラフ種別を変更")
+
+    def sync_bar_placement_enabled(self, chart: ChartModel | None) -> None:
+        has_bar = chart is not None and (
+            chart.chart_type in {"column", "bar"}
+            or any(effective_render_kind(chart, s) in {"column", "bar"} for s in chart.series)
+        )
+        placement = chart.bar_placement if chart is not None else "grouped"
+        self.bar_placement_seg.setEnabled(has_bar)
+        self.bar_placement_seg.setToolTip(
+            "" if has_bar else "棒グラフ（縦棒・横棒）のときに変更できます"
+        )
+        self.bar_width_spin.setEnabled(has_bar)
+        self.bar_inner_gap_spin.setEnabled(has_bar and placement == "grouped")
+        self.bar_group_gap_spin.setEnabled(
+            has_bar and placement in {"grouped", "stacked", "stacked100"}
+        )
+
+    def _on_bar_placement_changed(self, placement: str) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.bar_placement = placement  # type: ignore[assignment]
+        self.sync_bar_placement_enabled(self._chart)
+        self.chart_edited.emit("棒の配置を変更")
+
+    def _on_bar_dimensions_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.bar_width_ratio = self.bar_width_spin.value() / 100.0
+        self._chart.bar_inner_gap = self.bar_inner_gap_spin.value() / 100.0
+        self._chart.bar_group_gap = self.bar_group_gap_spin.value() / 100.0
+        self.chart_edited.emit("棒の幅・間隔を変更")
 
     def _on_apply_recipe(self) -> None:
         name = str(self.recipe_combo.currentData() or "")

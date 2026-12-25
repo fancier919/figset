@@ -642,6 +642,23 @@ class SeriesDetailDialog(QDialog):
             self.legend_order_spin,
             label_width=64,
         )
+
+        self.bar_group_spin = NoWheelSpinBox()
+        self.bar_group_spin.setRange(1, 8)
+        self.bar_group_spin.set_step_profile(1, fine=1, coarse=2)
+        self.bar_group_spin.setFixedWidth(64)
+        self.bar_group_spin.setToolTip(
+            "同じ番号の系列を1つのグループにまとめます（集合では群内/群間の間隔差、積み上げでは群ごとに並列積上）"
+        )
+        self.bar_group_spin.valueChanged.connect(self._on_appearance_changed)
+        bar_group_hint = QLabel("集合の間隔分け・並列積上に使用")
+        bar_group_hint.setObjectName("mutedHint")
+        order_card.add_row(
+            "棒グループ",
+            self.bar_group_spin,
+            bar_group_hint,
+            label_width=64,
+        )
         body_layout.addWidget(order_card)
 
         # Card 2: Data Labels
@@ -788,6 +805,14 @@ class SeriesDetailDialog(QDialog):
             self.layer_seg.set_current(series.layer)
             self.plot_order_spin.setValue(max(1, int(series.plot_order)))
             self.legend_order_spin.setValue(max(1, int(series.legend_order)))
+            is_bar_series = effective_render_kind(chart, series) in {"column", "bar"}
+            self.bar_group_spin.setValue(max(1, min(8, int(series.bar_group))))
+            self.bar_group_spin.setEnabled(is_bar_series)
+            self.bar_group_spin.setToolTip(
+                "同じ番号の系列を1つのグループにまとめます（集合では群内/群間の間隔差、積み上げでは群ごとに並列積上）"
+                if is_bar_series
+                else "棒グラフ（縦棒・横棒）系列のときに設定できます"
+            )
 
             self.data_labels_check.setChecked(series.data_labels_visible)
             c_idx = self.data_label_content_combo.findData(series.data_label_content)
@@ -852,6 +877,7 @@ class SeriesDetailDialog(QDialog):
         s.marker_line_width = float(self.marker_edge_width_spin.value())
         s.plot_order = int(self.plot_order_spin.value())
         s.legend_order = int(self.legend_order_spin.value())
+        s.bar_group = int(self.bar_group_spin.value())
         self.chart_edited.emit("系列の描画順・透過・枠幅を変更")
 
     def _on_layer_changed(self, layer: str) -> None:
