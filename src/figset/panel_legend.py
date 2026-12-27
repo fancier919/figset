@@ -94,7 +94,7 @@ class LegendExtraPanel(QWidget):
     state_selected = Signal(str)
     save_state_requested = Signal()
     toast_requested = Signal(str)
-    legend_detail_requested = Signal(str)
+    data_points_requested = Signal()
 
     def __init__(
         self,
@@ -161,26 +161,6 @@ class LegendExtraPanel(QWidget):
         self.fill_vis_check.toggled.connect(self._on_legend_changed)
         self.border_vis_check.toggled.connect(self._on_legend_changed)
         leg_card.add_row("外観", self.fill_vis_check, self.border_vis_check, label_width=68)
-
-        detail_btn_row = QWidget()
-        db_layout = QHBoxLayout(detail_btn_row)
-        db_layout.setContentsMargins(0, 0, 0, 0)
-        db_layout.setSpacing(6)
-        self.legend_detail_btn = QPushButton("凡例詳細...")
-        self.legend_detail_btn.setObjectName("subtleChip")
-        self.legend_detail_btn.setToolTip("背景色・透過度・枠線種・文字色・系列並び順を別ウィンドウで編集")
-        self.legend_detail_btn.clicked.connect(
-            lambda: self.legend_detail_requested.emit("legend")
-        )
-        self.legend_table_btn = QPushButton("マトリクス凡例表...")
-        self.legend_table_btn.setObjectName("subtleChip")
-        self.legend_table_btn.setToolTip("行×列のカスタム凡例表を別ウィンドウで編集")
-        self.legend_table_btn.clicked.connect(
-            lambda: self.legend_detail_requested.emit("table")
-        )
-        db_layout.addWidget(self.legend_detail_btn, stretch=1)
-        db_layout.addWidget(self.legend_table_btn, stretch=1)
-        leg_card.add_widget(detail_btn_row)
         root.addWidget(leg_card)
 
         # 2. External SVG Shapes Card (expanded by default)
@@ -309,6 +289,10 @@ class LegendExtraPanel(QWidget):
         self.connect_hidden_check.toggled.connect(self._on_data_changed)
         data_card.add_widget(self.connect_missing_check)
         data_card.add_widget(self.connect_hidden_check)
+        self.open_data_points_btn = QPushButton("データ点の個別表示・非表示...")
+        self.open_data_points_btn.setObjectName("subtleChip")
+        self.open_data_points_btn.clicked.connect(self.data_points_requested)
+        data_card.add_widget(self.open_data_points_btn)
         root.addWidget(data_card)
 
         root.addStretch(1)

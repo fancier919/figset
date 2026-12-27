@@ -224,8 +224,13 @@ class TestSampleLoadingAndStudioWindow(unittest.TestCase):
                 self.assertIsNotNone(doc)
                 assert doc is not None
 
-                # Apply style recipe via top button
-                window._on_top_apply_recipe()
+                # Apply style recipe immediately from compact header menu
+                self.assertFalse(hasattr(window, "top_recipe_combo"))
+                self.assertFalse(hasattr(window, "top_apply_recipe_btn"))
+                self.assertLessEqual(window.minimumSizeHint().width(), 780)
+                recipe_actions = [a for a in window.top_recipe_menu.actions() if a.isCheckable()]
+                self.assertGreater(len(recipe_actions), 0)
+                recipe_actions[0].trigger()
                 self.assertTrue(doc.dirty)
                 self.assertTrue(window.undo_btn.isEnabled())
 
@@ -239,7 +244,7 @@ class TestSampleLoadingAndStudioWindow(unittest.TestCase):
 
                 # Lock PlotArea and sync across tabs
                 window._on_plot_lock_toggled(True)
-                self.assertTrue(window.top_plot_lock_btn.isChecked())
+                self.assertTrue(window.act_plot_lock.isChecked())
                 window.apply_current_style_and_plot_to_all_tabs()
                 self.assertEqual(
                     window._documents[0].chart.sizes.plot_width_px,
@@ -1480,14 +1485,36 @@ def create_plugin():
                 # Axis sidebar stays clean without secondary pad/detail clutter
                 self.assertFalse(hasattr(window.axis_panel, "tick_pad_spin"))
                 self.assertFalse(hasattr(window.axis_panel, "detail_card"))
+                self.assertFalse(hasattr(window.axis_panel, "detail_style_btn"))
+
+                # Footer hidden on style tab, visible at consistent bottom slot on axis tab
+                window._switch_inspector_tab("style")
+                app.processEvents()
+                self.assertFalse(window.inspector_footer.isVisible())
+
+                window._switch_inspector_tab("axis")
+                app.processEvents()
+                self.assertTrue(window.inspector_footer.isVisible())
+                self.assertGreaterEqual(window.inspector_detail_btn.height(), 28)
+                self.assertLessEqual(window.inspector_detail_btn.height(), 38)
+                axis_footer_geom = window.inspector_footer.geometry()
 
                 # Open non-modal floating detail tool window
-                window.axis_panel.detail_style_btn.click()
+                window.inspector_detail_btn.click()
                 app.processEvents()
                 dlg = window.axis_detail_dialog
                 self.assertFalse(dlg.isModal())
                 self.assertTrue(dlg.isVisible())
                 self.assertEqual(dlg.current_axis_key(), "x_primary")
+
+                window._switch_inspector_tab("series")
+                app.processEvents()
+                self.assertEqual(window.inspector_footer.geometry(), axis_footer_geom)
+                window._switch_inspector_tab("legend")
+                app.processEvents()
+                self.assertEqual(window.inspector_footer.geometry(), axis_footer_geom)
+                window._switch_inspector_tab("axis")
+                app.processEvents()
 
                 self.assertAlmostEqual(
                     dlg.tick_pad_spin.value(),
@@ -1924,8 +1951,11 @@ def create_plugin():
                 self.assertFalse(dlg.isVisible())
                 self.assertFalse(dlg.isModal())
 
-                # Opens via sidebar button on active series
-                panel.detail_style_btn.click()
+                # Opens via fixed bottom inspector footer button on active series
+                self.assertFalse(hasattr(panel, "detail_style_btn"))
+                window._switch_inspector_tab("series")
+                app.processEvents()
+                window.inspector_detail_btn.click()
                 app.processEvents()
                 self.assertTrue(dlg.isVisible())
                 self.assertEqual(dlg.current_series_key(), first_s.key)
@@ -2022,8 +2052,12 @@ def create_plugin():
                 self.assertFalse(dlg.isVisible())
                 self.assertFalse(dlg.isModal())
 
-                # Open via sidebar buttons and double-click targets
-                panel.legend_detail_btn.click()
+                # Open via fixed bottom inspector footer button and double-click targets
+                self.assertFalse(hasattr(panel, "legend_detail_btn"))
+                self.assertFalse(hasattr(panel, "legend_table_btn"))
+                window._switch_inspector_tab("legend")
+                app.processEvents()
+                window.inspector_detail_btn.click()
                 app.processEvents()
                 self.assertTrue(dlg.isVisible())
                 self.assertEqual(dlg.current_mode(), "legend")
@@ -2033,7 +2067,7 @@ def create_plugin():
                 app.processEvents()
                 self.assertEqual(dlg.height(), 340)
 
-                panel.legend_table_btn.click()
+                dlg.set_mode("table")
                 self.assertEqual(dlg.current_mode(), "table")
                 window._on_canvas_property_requested("Legend", "legend", "")
                 self.assertEqual(dlg.current_mode(), "legend")
@@ -2594,6 +2628,587 @@ def create_plugin():
             canvas.deleteLater()
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
+
+    def test_data_points_dialog_hide_show_canvas_sync_and_undo(self) -> None:
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                dlg = window.data_points_dialog
+
+                # Open via Tools menu action
+                self.assertFalse(dlg.isVisible())
+                window.act_data_points.setChecked(True)
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+                self.assertTrue(window.canvas.point_selection_enabled)
+                self.assertTrue(window.canvas.review_hidden_points)
+
+                # Simulate clicking a point on the canvas
+                target_series = doc.chart.series[0]
+                target_pid = target_series.point_ids[1]
+                window._on_canvas_point_selected(target_pid, False)
+                app.processEvents()
+                self.assertIn(target_pid, window.canvas.selected_point_ids)
+                self.assertEqual(dlg.selected_ids(), [target_pid])
+
+                # Hide selected point via button and verify preview x overlay + counter pill
+                dlg.hide_selected_btn.click()
+                window._flush_pending_redraw()
+                app.processEvents()
+                self.assertIn(target_pid, doc.chart.data.hidden_points)
+                self.assertIn("1点", dlg.hidden_count_pill.text())
+                self.assertTrue(any(o.get_gid() == "preview_point" for o in window.canvas._point_overlays))
+
+                # Save reason memo and verify app_state round-trip
+                self.assertTrue(dlg.reason_edit.isEnabled())
+                dlg.reason_edit.setText("測定ノイズ")
+                dlg.reason_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertEqual(
+                    doc.chart.data.hidden_points[target_pid]["reason"], "測定ノイズ"
+                )
+                restored = chart_from_app_state(chart_to_app_state(doc.chart))
+                self.assertEqual(
+                    restored.data.hidden_points[target_pid]["reason"], "測定ノイズ"
+                )
+
+                # Toggle gap connection and style sync with legend panel
+                dlg.connect_hidden_check.setChecked(True)
+                dlg.connection_style_combo.setCurrentIndex(
+                    dlg.connection_style_combo.findData("dashed")
+                )
+                app.processEvents()
+                self.assertTrue(doc.chart.data.connect_hidden_points)
+                self.assertEqual(doc.chart.data.hidden_connection_style, "dashed")
+                self.assertTrue(window.legend_panel.connect_hidden_check.isChecked())
+
+                # Toggle back visible and verify undo re-hides it
+                window._toggle_point_visibility(target_pid)
+                self.assertNotIn(target_pid, doc.chart.data.hidden_points)
+                window.undo()
+                self.assertIn(target_pid, doc.chart.data.hidden_points)
+
+                # Category mode: per-cell hide, row hide, compact & restore all
+                cat_chart = ChartModel(
+                    chart_type="column",
+                    x_mode="category",
+                    coordinate_mode="category_x",
+                    series=[
+                        SeriesData(
+                            key="c1",
+                            name="C1",
+                            chart_type="xlColumnClustered",
+                            render_kind="column",
+                            x_values=["A", "B", "C"],
+                            y_values=[10.0, 20.0, 30.0],
+                            plot_order=1,
+                        ),
+                        SeriesData(
+                            key="c2",
+                            name="C2",
+                            chart_type="xlColumnClustered",
+                            render_kind="column",
+                            x_values=["A", "B", "C"],
+                            y_values=[5.0, 15.0, 25.0],
+                            plot_order=2,
+                        ),
+                    ],
+                )
+                doc.chart = cat_chart
+                doc.visible_series = {"c1", "c2"}
+                window._refresh_all_ui()
+                app.processEvents()
+                self.assertTrue(dlg.compact_categories_btn.isVisible())
+                # Hide both points in category index 1 ("B")
+                dlg.table.item(1, 2).setCheckState(Qt.CheckState.Unchecked)
+                dlg.table.item(1, 3).setCheckState(Qt.CheckState.Unchecked)
+                app.processEvents()
+                self.assertTrue(dlg.compact_categories_btn.isEnabled())
+                dlg.compact_categories_btn.click()
+                app.processEvents()
+                self.assertIn(1, doc.chart.data.hidden_category_positions.get("xlPrimary", []))
+                # Restore all
+                dlg.restore_all_btn.click()
+                app.processEvents()
+                self.assertEqual(doc.chart.data.hidden_points, {})
+                self.assertEqual(doc.chart.data.hidden_category_positions, {})
+
+                # Hiding dialog disables canvas point selection mode and clears overlays
+                dlg.hide()
+                app.processEvents()
+                self.assertFalse(window.act_data_points.isChecked())
+                self.assertFalse(window.canvas.point_selection_enabled)
+                self.assertFalse(window.canvas.review_hidden_points)
+                self.assertEqual(window.canvas.selected_point_ids, set())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_annotations_and_shapes_rendering_drag_coord_convert_and_undo(self) -> None:
+        from types import SimpleNamespace
+        from matplotlib.patches import Ellipse, Rectangle
+        from figset.models import AnnotationData
+
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                dlg = window.annotations_dialog
+
+                # Open via Tools menu action (non-modal)
+                window.act_annotations.setChecked(True)
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+
+                # Add all 6 types
+                created: dict[str, AnnotationData] = {}
+                for kind in ("text", "callout", "hline", "vline", "rect", "ellipse"):
+                    ann = dlg.add_annotation(kind)  # type: ignore[arg-type]
+                    self.assertIsNotNone(ann)
+                    assert ann is not None
+                    created[kind] = ann
+                created["text"].text = "(a) Panel"
+                created["rect"].text = "ROI"
+                created["rect"].text_visible = True
+                window._redraw_active_canvas()
+                window.canvas.draw()
+
+                # Verify rendered artists and pick targets
+                self.assertEqual(len(window.canvas._annotation_artists), 6)
+                self.assertIsInstance(
+                    window.canvas._annotation_artists[created["rect"].key]["main"],
+                    Rectangle,
+                )
+                self.assertIsInstance(
+                    window.canvas._annotation_artists[created["ellipse"].key]["main"],
+                    Ellipse,
+                )
+                pick_targets = set(window.canvas.pick_targets.values())
+                for kind, ann in created.items():
+                    self.assertIn(("annotation", ann.key), pick_targets)
+                self.assertIn(("annotation_xy", created["callout"].key), pick_targets)
+
+                # AppState round-trip and legacy default compatibility
+                state = chart_to_app_state(doc.chart)
+                restored = chart_from_app_state(state)
+                self.assertEqual(len(restored.annotations), 6)
+                by_kind = {a.kind: a for a in restored.annotations}
+                self.assertEqual(by_kind["text"].coord_system, "axes")
+                self.assertEqual(by_kind["hline"].line_style, "dashed")
+                self.assertGreater(by_kind["rect"].width, 0.0)
+                self.assertGreater(by_kind["ellipse"].height, 0.0)
+
+                legacy_state = chart_to_app_state(doc.chart)
+                legacy_ann = legacy_state["Chart"]["annotations"][0]
+                for field_name in ("kind", "coord_system", "width", "height", "font_bold", "line_style", "line_width"):
+                    legacy_ann.pop(field_name, None)
+                legacy_restored = chart_from_app_state(legacy_state)
+                self.assertEqual(legacy_restored.annotations[0].kind, "callout")
+                self.assertEqual(legacy_restored.annotations[0].coord_system, "data")
+
+                # Coordinate conversion (data <-> axes) preserves visual position
+                hline = created["hline"]
+                old_y_data = hline.xy_y
+                dlg.select_annotation(hline.key)
+                dlg.coord_seg.set_current("axes")
+                dlg._on_coord_system_changed("axes")
+                self.assertEqual(hline.coord_system, "axes")
+                self.assertGreaterEqual(hline.xy_y, -0.1)
+                self.assertLessEqual(hline.xy_y, 1.1)
+                dlg._on_coord_system_changed("data")
+                self.assertEqual(hline.coord_system, "data")
+                self.assertAlmostEqual(hline.xy_y, old_y_data, places=4)
+
+                # Programmatic drag simulation updates model and dialog spinboxes
+                rect = created["rect"]
+                dlg.select_annotation(rect.key)
+                old_rx, old_ry = rect.xy_x, rect.xy_y
+                px, py = window.canvas.axes.transData.transform((old_rx + 0.5, old_ry + 0.5))
+                start_px, start_py = window.canvas.axes.transData.transform((old_rx, old_ry))
+                rect_artist = window.canvas._annotation_artists[rect.key]["main"]
+                window.canvas._drag_target = ("annotation", rect.key, rect, rect_artist)
+                window.canvas._drag_offset = (0.0, 0.0)
+                undo_before = len(doc.undo_stack)
+                window.canvas._continue_annotation_drag(
+                    SimpleNamespace(x=px, y=py), "annotation", rect.key, rect
+                )
+                self.assertAlmostEqual(rect.xy_x, old_rx + 0.5, places=3)
+                self.assertAlmostEqual(rect.xy_y, old_ry + 0.5, places=3)
+                self.assertAlmostEqual(dlg.xy_x_spin.value(), rect.xy_x, places=2)
+                self.assertEqual(len(doc.undo_stack), undo_before)
+                window.canvas._drag_target = None
+                # Reset position cleanly
+                rect.xy_x, rect.xy_y = start_px * 0 + old_rx, start_py * 0 + old_ry
+
+                # Double-click focuses dialog on requested annotation
+                dlg.hide()
+                app.processEvents()
+                window._on_canvas_property_requested("Ellipse", "annotation", created["ellipse"].key)
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertEqual(dlg.current_annotation_key(), created["ellipse"].key)
+
+                # SVG export succeeds and includes text box text (no tip handle)
+                svg_text = window.canvas.export_svg_text(
+                    doc.chart.sizes.chart_width_px,
+                    doc.chart.sizes.chart_height_px,
+                )
+                self.assertIn("<svg", svg_text)
+                self.assertNotIn("annotation_xy_handle", svg_text)
+
+                # Delete + Undo/Redo
+                dlg.select_annotation(created["text"].key)
+                dlg._on_delete_clicked()
+                self.assertEqual(len(doc.chart.annotations), 5)
+                window.undo()
+                self.assertEqual(len(doc.chart.annotations), 6)
+                window.redo()
+                self.assertEqual(len(doc.chart.annotations), 5)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_canvas_delete_key_and_context_menu_actions(self) -> None:
+        from PySide6.QtGui import QKeyEvent
+        from figset.models import ExternalSvgShape
+
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+
+                # Add an annotation and an external SVG shape
+                window.annotations_dialog.populate(doc.chart)
+                ann = window.annotations_dialog.add_annotation("hline")
+                assert ann is not None
+                svg_shape = ExternalSvgShape(
+                    key="ext_1",
+                    name="Badge",
+                    visible=True,
+                    svg_text='<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#2563eb"/></svg>',
+                )
+                doc.chart.external_shapes.append(svg_shape)
+                window._redraw_active_canvas()
+                window.canvas.draw()
+
+                # Focus safety: Delete while QLineEdit has focus must NOT delete annotation
+                ann_aid = next(
+                    aid for aid, t in window.canvas.pick_targets.items() if t == ("annotation", ann.key)
+                )
+                window.canvas._select_artist(ann_aid)
+                window.style_panel.title_edit.setFocus()
+                app.processEvents()
+                del_evt = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(window.style_panel.title_edit, del_evt)
+                self.assertEqual(len(doc.chart.annotations), 1)
+
+                # Canvas focus: real Qt key event through ChartCanvas.keyPressEvent deletes annotation
+                window.canvas.setFocus()
+                app.processEvents()
+                del_evt2 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(window.canvas, del_evt2)
+                self.assertEqual(len(doc.chart.annotations), 0)
+                window.undo()
+                self.assertEqual(len(doc.chart.annotations), 1)
+                ann = doc.chart.annotations[0]
+
+                # Delete inside AnnotationsDialog item list also removes selected annotation
+                window.annotations_dialog.populate(doc.chart, ann.key)
+                window.annotations_dialog.item_list.setFocus()
+                app.processEvents()
+                del_evt3 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(window.annotations_dialog.item_list, del_evt3)
+                self.assertEqual(len(doc.chart.annotations), 0)
+                window.undo()
+                self.assertEqual(len(doc.chart.annotations), 1)
+                ann = doc.chart.annotations[0]
+
+                # Context menu on annotation: Hide keeps item, Delete removes it
+                menu = window._build_canvas_context_menu("HLine", "annotation", ann.key)
+                actions = {a.text(): a for a in menu.actions()}
+                self.assertIn("非表示", actions)
+                self.assertIn("削除 (Delete)", actions)
+                actions["非表示"].trigger()
+                self.assertEqual(len(doc.chart.annotations), 1)
+                self.assertFalse(doc.chart.annotations[0].visible)
+                window.undo()
+                self.assertTrue(doc.chart.annotations[0].visible)
+
+                # Context menu on external SVG shape: Hide vs Delete
+                s_menu = window._build_canvas_context_menu("Badge", "external_shape", "ext_1")
+                s_actions = {a.text(): a for a in s_menu.actions()}
+                s_actions["非表示"].trigger()
+                self.assertEqual(len(doc.chart.external_shapes), 1)
+                self.assertFalse(doc.chart.external_shapes[0].visible)
+                s_menu2 = window._build_canvas_context_menu("Badge", "external_shape", "ext_1")
+                {a.text(): a for a in s_menu2.actions()}["削除 (Delete)"].trigger()
+                self.assertEqual(len(doc.chart.external_shapes), 0)
+                window.undo()
+                self.assertEqual(len(doc.chart.external_shapes), 1)
+
+                # Built-in chart elements hide cleanly (with Undo)
+                doc.chart.title_visible = True
+                doc.chart.legend_visible = True
+                doc.chart.y_axis.major_grid = True
+                doc.chart.y_axis.tick_labels_visible = True
+                doc.chart.y_axis.tick_marks_visible = True
+                doc.chart.y_axis.axis_line_visible = True
+                self.assertTrue(window._delete_or_hide_target("title", ""))
+                self.assertFalse(doc.chart.title_visible)
+                self.assertTrue(window._delete_or_hide_target("legend", ""))
+                self.assertFalse(doc.chart.legend_visible)
+                self.assertTrue(window._delete_or_hide_target("grid", "y_primary"))
+                self.assertFalse(doc.chart.y_axis.major_grid)
+                self.assertFalse(doc.chart.y_axis.minor_grid)
+                self.assertTrue(window._delete_or_hide_target("tick", "y_primary"))
+                self.assertFalse(doc.chart.y_axis.tick_labels_visible)
+                self.assertTrue(doc.chart.y_axis.tick_marks_visible)
+                self.assertTrue(window._delete_or_hide_target("tick", "y_primary"))
+                self.assertFalse(doc.chart.y_axis.tick_marks_visible)
+                self.assertTrue(window._delete_or_hide_target("spine", "y_primary"))
+                self.assertFalse(doc.chart.y_axis.axis_line_visible)
+
+                s0_key = doc.chart.series[0].key
+                self.assertTrue(window._delete_or_hide_target("series", s0_key))
+                self.assertNotIn(s0_key, doc.visible_series)
+                self.assertEqual(doc.chart.series[0].key, s0_key)
+                window.undo()
+                self.assertIn(s0_key, doc.visible_series)
+
+                # Delete in point-selection mode hides selected points
+                window.act_data_points.setChecked(True)
+                app.processEvents()
+                pid = doc.chart.series[0].point_ids[0]
+                window._on_canvas_point_selected(pid, False)
+                self.assertTrue(window.delete_selected_canvas_target())
+                self.assertIn(pid, doc.chart.data.hidden_points)
+                window.data_points_dialog.hide()
+
+                # Empty-area context menu offers Add Annotation submenu & SVG copy
+                bg_menu = window._build_canvas_context_menu("", "chart", "")
+                bg_titles = [a.text() for a in bg_menu.actions() if a.text()]
+                self.assertIn("注釈・図形を追加", bg_titles)
+                self.assertIn("SVGをコピー", bg_titles)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_mpl_post_commands_expanded_registry_safety_and_dialog(self) -> None:
+        from matplotlib.patches import Rectangle
+        from figset.mpl_post_commands import (
+            MplPostCommandError,
+            parse_mpl_post_command,
+            supported_command_summary,
+        )
+
+        # Security checks: reject code injection & unsafe methods
+        for bad in (
+            'ax.set_title(__import__("os").system("echo hi"))',
+            "ax.__class__",
+            'fig.savefig("out.png")',
+            'eval("1+1")',
+            'spine("diagonal").set_visible(False)',
+        ):
+            with self.assertRaises(MplPostCommandError, msg=bad):
+                parse_mpl_post_command(bad)
+
+        summary = supported_command_summary()
+        self.assertIn("spine", summary)
+        self.assertIn("axline", summary["axes"])
+        self.assertIn("set_hatch", summary["artist"])
+
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                dlg = window.mpl_commands_dialog
+                s0_key = doc.chart.series[0].key
+
+                window.act_mpl_commands.setChecked(True)
+                app.processEvents()
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+
+                # Atomic validation: typo on line 2 adds nothing
+                added_bad = dlg.add_commands_from_text(
+                    'spine("top").set_visible(False)\nfig.savefig("bad.png")'
+                )
+                self.assertEqual(added_bad, 0)
+                self.assertEqual(len(doc.chart.mpl_post_commands), 0)
+                self.assertIn("2行目", dlg.error_label.text())
+
+                # Multi-line valid commands apply cleanly
+                script = "\n".join([
+                    'spine("top").set_visible(False)',
+                    'spine("right").set_visible(False)',
+                    'ax.axline((0, 0), slope=1.0, linestyle="--", color="#64748b")',
+                    'ax.axhspan(0, 1, color="#22c55e", alpha=0.15)',
+                    'ax.set_aspect("equal")',
+                    f'artist("series:{s0_key}").set_markevery(2)',
+                ])
+                added = dlg.add_commands_from_text(script)
+                self.assertEqual(added, 6)
+                window._flush_pending_redraw()
+                self.assertEqual(window.canvas.last_post_command_errors, [])
+                self.assertFalse(window.canvas.axes.spines["top"].get_visible())
+                self.assertFalse(window.canvas.axes.spines["right"].get_visible())
+                self.assertIn(window.canvas.axes.get_aspect(), (1.0, "equal"))
+
+                # AppState round-trip preserves commands
+                restored = chart_from_app_state(chart_to_app_state(doc.chart))
+                self.assertEqual(len(restored.mpl_post_commands), 6)
+
+                # Toggle first command OFF via checkbox
+                dlg.command_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+                window._flush_pending_redraw()
+                self.assertFalse(doc.chart.mpl_post_commands[0].enabled)
+                self.assertTrue(window.canvas.axes.spines["top"].get_visible())
+
+                # Undo / Redo on delete
+                dlg.command_list.setCurrentRow(0)
+                dlg._on_delete_clicked()
+                self.assertEqual(len(doc.chart.mpl_post_commands), 5)
+                window.undo()
+                self.assertEqual(len(doc.chart.mpl_post_commands), 6)
+
+                # Bar series hatch applies to all bars in container
+                bar_chart = ChartModel(
+                    chart_type="column",
+                    x_mode="category",
+                    coordinate_mode="category_x",
+                    legend_visible=False,
+                    series=[
+                        SeriesData(
+                            key="b1",
+                            name="Bar1",
+                            chart_type="xlColumnClustered",
+                            render_kind="column",
+                            x_values=["A", "B"],
+                            y_values=[10.0, 20.0],
+                        )
+                    ],
+                )
+                doc.chart = bar_chart
+                doc.visible_series = {"b1"}
+                window._refresh_all_ui()
+                self.assertEqual(
+                    dlg.add_commands_from_text('artist("series:b1").set_hatch("///")'),
+                    1,
+                )
+                window._flush_pending_redraw()
+                self.assertEqual(window.canvas.last_post_command_errors, [])
+                rects = [p for p in window.canvas.axes.patches if isinstance(p, Rectangle)]
+                self.assertEqual(len(rects), 2)
+                for rect in rects:
+                    self.assertEqual(rect.get_hatch(), "///")
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_responsive_window_min_width_and_two_phase_splitter(self) -> None:
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                app.processEvents()
+
+                min_w = window.minimumSizeHint().width()
+                self.assertLessEqual(min_w, 620, f"Window min width too large: {min_w}")
+
+                # Wide window: right stays at preferred 400, left gets the rest, tab stays compact
+                window.resize(1200, 800)
+                app.processEvents()
+                first_pill = window.tab_buttons_layout.itemAt(0).widget()
+                self.assertIsNotNone(first_pill)
+                assert first_pill is not None
+                self.assertLessEqual(first_pill.width(), first_pill.sizeHint().width() + 4)
+                left_wide, right_wide = window.splitter.sizes()
+                self.assertEqual(right_wide, 400)
+                self.assertGreater(left_wide, window._LEFT_MIN_WIDTH)
+
+                # Shrink while above left_min + 400: left shrinks first, right holds 400
+                window.resize(700, 800)
+                app.processEvents()
+                left_mid, right_mid = window.splitter.sizes()
+                self.assertLess(left_mid, left_wide)
+                self.assertAlmostEqual(right_mid, 400, delta=6)
+
+                # Shrink below left_min + 400: left holds at min (240), right shrinks down toward 340
+                window.resize(600, 800)
+                app.processEvents()
+                left_narrow, right_narrow = window.splitter.sizes()
+                self.assertAlmostEqual(left_narrow, window._LEFT_MIN_WIDTH, delta=6)
+                self.assertLess(right_narrow, 380)
+                self.assertGreaterEqual(right_narrow, window._RIGHT_MIN_WIDTH)
+
+                # Grow slightly: right restores first while left holds at min
+                window.resize(620, 800)
+                app.processEvents()
+                left_grow1, right_grow1 = window.splitter.sizes()
+                self.assertGreater(right_grow1, right_narrow)
+                self.assertAlmostEqual(left_grow1, window._LEFT_MIN_WIDTH, delta=6)
+
+                # Grow wide again: right stops at preferred 400, left grows
+                window.resize(1000, 800)
+                app.processEvents()
+                left_grow2, right_grow2 = window.splitter.sizes()
+                self.assertEqual(right_grow2, 400)
+                self.assertGreater(left_grow2, window._LEFT_MIN_WIDTH)
+
+                # Manual splitter drag updates preferred right width
+                window.splitter.setSizes([540, 450])
+                window._on_splitter_moved(540, 1)
+                self.assertEqual(window._preferred_inspector_width, 450)
+                window.resize(620, 800)
+                app.processEvents()
+                self.assertLess(window.splitter.sizes()[1], 450)
+                window.resize(1100, 800)
+                app.processEvents()
+                self.assertEqual(window.splitter.sizes()[1], 450)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
 
 
 if __name__ == "__main__":

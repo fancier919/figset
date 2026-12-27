@@ -19,7 +19,7 @@ from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Ellipse, Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -104,6 +104,8 @@ class ChartCanvas(FigureCanvas):
     drag_finished = Signal(str, str, float, float)
     point_selected = Signal(str, bool)
     point_selection_cleared = Signal()
+    context_menu_requested = Signal(str, str, str)
+    delete_requested = Signal()
 
     def __init__(self, *, hover_feedback_delay_seconds: float = DEFAULT_HOVER_FEEDBACK_DELAY_SECONDS) -> None:
         """Initialize the figure, axes, and event handlers."""
@@ -130,6 +132,7 @@ class ChartCanvas(FigureCanvas):
             ExternalSvgShape
             | LegendTableSettings
             | AxisSettings
+            | AnnotationData
             | None,
             Artist,
         ] | None = None
@@ -165,6 +168,7 @@ class ChartCanvas(FigureCanvas):
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,
         )
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.set_preview_size(480, 288)
         self.mpl_connect("pick_event", self._on_pick)
         self.mpl_connect("button_press_event", self._on_button_press)
@@ -204,6 +208,7 @@ class ChartCanvas(FigureCanvas):
         self._artists: dict[int, Artist] = {}
         self._post_command_artists: dict[str, Any] = {}
         self._external_shape_artists: list[Artist] = []
+        self._annotation_artists: dict[str, dict[str, Any]] = {}
         self._legend_table_artists: list[Artist] = []
         self._legend_table_display_position: tuple[float, float] | None = None
         self._series_sample_styles: dict[str, dict[str, Any]] = {}
@@ -626,7 +631,12 @@ class ChartCanvas(FigureCanvas):
 
     @contextmanager
     def _temporary_preview_overlay_visibility(self) -> Iterator[None]:
-        artists = [*self._point_overlays, *self._feedback.artists]
+        handles = [
+            entry["tip"]
+            for entry in self._annotation_artists.values()
+            if entry.get("tip") is not None
+        ]
+        artists = [*self._point_overlays, *self._feedback.artists, *handles]
         states = [(artist, artist.get_visible()) for artist in artists]
         try:
             for artist, _ in states:
@@ -648,6 +658,10 @@ class ChartCanvas(FigureCanvas):
             self._suppress_next_draw_idle = False
             return
         self.draw_idle()
+
+    def post_command_artist_ids(self) -> list[str]:
+        """Return stable artist IDs available to post commands."""
+        return sorted(self._post_command_artists.keys())
 
     def _mpl_post_context(self, legend: Any | None) -> MplPostContext:
         """Return the matplotlib objects exposed to post commands."""
@@ -1198,6 +1212,7 @@ class ChartCanvas(FigureCanvas):
                     "series",
                     series.key,
                 )
+            self._post_command_artists[f"series:{series.key}"] = list(bars)
             result = bars
         else:
             line_kwargs: dict[str, Any] = {}
@@ -1534,66 +1549,324 @@ class ChartCanvas(FigureCanvas):
         self._legend_table_artists.extend(artists)
         self._make_pickable(hit_frame, "Legend Table", "legend_table", "")
 
+    def _annotation_transform(self, coord_system: str) -> Any:
+        return self.axes.transAxes if coord_system == "axes" else self.axes.transData
+
+    def _pixel_to_annotation_xy(
+        self,
+        px: float,
+        py: float,
+        coord_system: str,
+    ) -> tuple[float, float] | None:
+        trans = self._annotation_transform(coord_system)
+        try:
+            x, y = trans.inverted().transform((float(px), float(py)))
+        except Exception:
+            return None
+        fx, fy = float(x), float(y)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return None
+        return fx, fy
+
+    def _event_annotation_xy(
+        self,
+        event: Any,
+        coord_system: str,
+    ) -> tuple[float, float] | None:
+        px = getattr(event, "x", None)
+        py = getattr(event, "y", None)
+        if px is None or py is None:
+            return None
+        return self._pixel_to_annotation_xy(float(px), float(py), coord_system)
+
     def _draw_annotations(self, chart: ChartModel) -> None:
-        """Draw free matplotlib-style annotations on the primary axes."""
+        """Draw free annotations, reference lines, and simple shapes on the primary axes."""
 
         for annotation in chart.annotations:
             self._draw_annotation(annotation)
 
     def _draw_annotation(self, annotation: AnnotationData) -> None:
-        """Draw one free annotation using data coordinates."""
+        """Draw one annotation/shape using data or plot-ratio coordinates."""
 
         if not annotation.visible:
             return
+        kind = annotation.kind or "callout"
+        trans = self._annotation_transform(annotation.coord_system)
         text = annotation.text if annotation.text_visible else ""
-        if not text and not annotation.arrow_visible:
-            return
-        arrowprops = None
-        if annotation.arrow_visible:
-            arrowprops = {
-                "arrowstyle": "->",
-                "color": annotation.arrow_color,
-                "connectionstyle": "arc3,rad=0.08",
-                "linewidth": 0.9,
-                "shrinkA": 4,
-                "shrinkB": 4,
-                "mutation_scale": 8,
-            }
-        bbox = None
-        if annotation.box_visible and text:
-            bbox = {
-                "boxstyle": "round,pad=0.28,rounding_size=0.12",
-                "facecolor": to_rgba(
-                    annotation.box_face_color,
-                    clamp_fraction(annotation.box_face_alpha),
-                ),
-                "edgecolor": to_rgba(
-                    annotation.arrow_color,
-                    clamp_fraction(annotation.box_edge_alpha),
-                ),
-                "linewidth": 0.8,
-            }
-        label = self.axes.annotate(
-            text,
-            (annotation.xy_x, annotation.xy_y),
-            xytext=(annotation.text_x, annotation.text_y),
-            textcoords="data",
-            ha="left",
-            va="center",
-            color=annotation.text_color,
-            fontsize=annotation.font_size,
-            arrowprops=arrowprops,
-            bbox=bbox,
-            zorder=80,
-            clip_on=False,
+        weight = "bold" if annotation.font_bold else "normal"
+        ls = line_style(annotation.line_style)
+        edge_alpha = clamp_fraction(annotation.box_edge_alpha)
+        face_alpha = clamp_fraction(annotation.box_face_alpha)
+        edge_rgba = to_rgba(annotation.arrow_color, edge_alpha)
+        face_rgba = (
+            to_rgba(annotation.box_face_color, face_alpha)
+            if annotation.box_visible
+            else "none"
         )
-        label.set_picker(True)
-        self._register_artist(
-            label,
-            f"Annotation {annotation.text}",
-            "annotation",
-            annotation.key,
-        )
+        entry: dict[str, Any] = {"main": None, "label": None, "tip": None}
+
+        if kind == "text":
+            if not text.strip():
+                return
+            bbox = None
+            if annotation.box_visible:
+                bbox = {
+                    "boxstyle": "round,pad=0.3,rounding_size=0.12",
+                    "facecolor": to_rgba(annotation.box_face_color, face_alpha),
+                    "edgecolor": edge_rgba,
+                    "linewidth": max(float(annotation.line_width), 0.0),
+                    "linestyle": ls,
+                }
+            artist = self.axes.text(
+                annotation.text_x,
+                annotation.text_y,
+                text,
+                transform=trans,
+                ha="left",
+                va="center",
+                color=annotation.text_color,
+                fontsize=annotation.font_size,
+                fontweight=weight,
+                bbox=bbox,
+                zorder=80,
+                clip_on=False,
+            )
+            artist.set_picker(True)
+            self._register_artist(
+                artist,
+                f"Annotation {text}".strip(),
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = artist
+        elif kind == "hline":
+            line_trans = (
+                self.axes.get_yaxis_transform()
+                if annotation.coord_system == "data"
+                else self.axes.transAxes
+            )
+            line = Line2D(
+                [0.0, 1.0],
+                [annotation.xy_y, annotation.xy_y],
+                transform=line_trans,
+                color=edge_rgba,
+                linestyle=ls,
+                linewidth=max(float(annotation.line_width), 0.2),
+                zorder=79,
+                clip_on=True,
+            )
+            self.axes.add_line(line)
+            line.set_picker(8)
+            self._register_artist(
+                line,
+                f"HLine {annotation.xy_y:g}",
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = line
+            if text.strip():
+                lbl = self.axes.text(
+                    0.99,
+                    annotation.xy_y,
+                    text,
+                    transform=line_trans,
+                    ha="right",
+                    va="bottom",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"HLine {text}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+        elif kind == "vline":
+            line_trans = (
+                self.axes.get_xaxis_transform()
+                if annotation.coord_system == "data"
+                else self.axes.transAxes
+            )
+            line = Line2D(
+                [annotation.xy_x, annotation.xy_x],
+                [0.0, 1.0],
+                transform=line_trans,
+                color=edge_rgba,
+                linestyle=ls,
+                linewidth=max(float(annotation.line_width), 0.2),
+                zorder=79,
+                clip_on=True,
+            )
+            self.axes.add_line(line)
+            line.set_picker(8)
+            self._register_artist(
+                line,
+                f"VLine {annotation.xy_x:g}",
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = line
+            if text.strip():
+                lbl = self.axes.text(
+                    annotation.xy_x,
+                    0.99,
+                    text,
+                    transform=line_trans,
+                    ha="left",
+                    va="top",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"VLine {text}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+        elif kind in {"rect", "ellipse"}:
+            w = max(abs(float(annotation.width)), 1e-9)
+            h = max(abs(float(annotation.height)), 1e-9)
+            if kind == "rect":
+                patch: Any = Rectangle(
+                    (annotation.xy_x - w * 0.5, annotation.xy_y - h * 0.5),
+                    w,
+                    h,
+                    transform=trans,
+                    facecolor=face_rgba,
+                    edgecolor=edge_rgba,
+                    linestyle=ls,
+                    linewidth=max(float(annotation.line_width), 0.0),
+                    zorder=78,
+                    clip_on=(annotation.coord_system == "data"),
+                )
+                shape_label = "Rect"
+            else:
+                patch = Ellipse(
+                    (annotation.xy_x, annotation.xy_y),
+                    w,
+                    h,
+                    transform=trans,
+                    facecolor=face_rgba,
+                    edgecolor=edge_rgba,
+                    linestyle=ls,
+                    linewidth=max(float(annotation.line_width), 0.0),
+                    zorder=78,
+                    clip_on=(annotation.coord_system == "data"),
+                )
+                shape_label = "Ellipse"
+            self.axes.add_patch(patch)
+            patch.set_picker(True)
+            self._register_artist(
+                patch,
+                f"{shape_label} {text}".strip(),
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = patch
+            if text.strip():
+                lbl = self.axes.text(
+                    annotation.xy_x,
+                    annotation.xy_y,
+                    text,
+                    transform=trans,
+                    ha="center",
+                    va="center",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"{shape_label} {text}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+        else:  # callout (default / legacy compatible)
+            if not text and not annotation.arrow_visible:
+                return
+            arrowprops = None
+            if annotation.arrow_visible:
+                arrowprops = {
+                    "arrowstyle": "->",
+                    "color": annotation.arrow_color,
+                    "connectionstyle": "arc3,rad=0.08",
+                    "linewidth": max(float(annotation.line_width), 0.4),
+                    "linestyle": ls,
+                    "shrinkA": 4,
+                    "shrinkB": 4,
+                    "mutation_scale": 8,
+                }
+            bbox = None
+            if annotation.box_visible and text:
+                bbox = {
+                    "boxstyle": "round,pad=0.28,rounding_size=0.12",
+                    "facecolor": to_rgba(annotation.box_face_color, face_alpha),
+                    "edgecolor": edge_rgba,
+                    "linewidth": 0.8,
+                }
+            label = self.axes.annotate(
+                text,
+                (annotation.xy_x, annotation.xy_y),
+                xytext=(annotation.text_x, annotation.text_y),
+                xycoords=trans,
+                textcoords=trans,
+                ha="left",
+                va="center",
+                color=annotation.text_color,
+                fontsize=annotation.font_size,
+                fontweight=weight,
+                arrowprops=arrowprops,
+                bbox=bbox,
+                zorder=80,
+                clip_on=False,
+            )
+            label.set_picker(True)
+            self._register_artist(
+                label,
+                f"Annotation {annotation.text}".strip(),
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = label
+            if annotation.arrow_visible:
+                tip = Line2D(
+                    [annotation.xy_x],
+                    [annotation.xy_y],
+                    transform=trans,
+                    linestyle="None",
+                    marker="o",
+                    markersize=9,
+                    markerfacecolor="none",
+                    markeredgecolor="none",
+                    zorder=82,
+                    clip_on=False,
+                )
+                tip.set_gid("annotation_xy_handle")
+                self.axes.add_line(tip)
+                tip.set_picker(8)
+                self._register_artist(
+                    tip,
+                    f"Annotation tip {annotation.text}".strip(),
+                    "annotation_xy",
+                    annotation.key,
+                )
+                entry["tip"] = tip
+
+        self._annotation_artists[annotation.key] = entry
 
     def _draw_external_shape(self, shape: ExternalSvgShape) -> None:
         """Draw one embedded SVG shape as a preview overlay."""
@@ -1842,7 +2115,24 @@ class ChartCanvas(FigureCanvas):
         if getattr(mouseevent, "dblclick", False):
             self.property_requested.emit(label, target_type, target_key)
 
+    def selected_target(self) -> tuple[str, str] | None:
+        """Return the currently selected (target_type, target_key), if any."""
+        return self._selected_target
+
+    def keyPressEvent(self, event: Any) -> None:
+        if (
+            event.key() == Qt.Key.Key_Delete
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            self.delete_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+        event.ignore()
+
     def _on_button_press(self, event: Any) -> None:
+        if getattr(event, "button", None) in (1, 3):
+            self.setFocus()
         if self.point_selection_enabled and not getattr(event, "dblclick", False):
             if getattr(event, "button", None) in (1, 3):
                 point_id = self._point_at_event(event)
@@ -1851,6 +2141,19 @@ class ChartCanvas(FigureCanvas):
                 elif event.button == 1:
                     self.set_selected_points(set())
                     self.point_selection_cleared.emit()
+            return
+        if getattr(event, "button", None) == 3:
+            picked = self._artist_at_event(event)
+            if picked is not None:
+                artist_id, artist = self._drag_selection_proxy(*picked)
+                label = self.pick_labels.get(artist_id, type(artist).__name__)
+                target_type, target_key = self.pick_targets.get(artist_id, ("artist", ""))
+                if target_type not in {"plot", "chart"}:
+                    self._select_artist(artist_id)
+                    self.selection_changed.emit(label, target_type, target_key)
+                self.context_menu_requested.emit(label, target_type, target_key)
+            else:
+                self.context_menu_requested.emit("", "chart", "")
             return
         if getattr(event, "button", 1) not in (1, None):
             return
@@ -1897,7 +2200,12 @@ class ChartCanvas(FigureCanvas):
                 self._continue_drag(event)
                 return
         if self.point_selection_enabled or self._position_animation_items:
-            self._set_hover_cursor(False)
+            interactive = (
+                self.point_selection_enabled
+                and not self._position_animation_items
+                and self._point_at_event(event) is not None
+            )
+            self._set_hover_cursor(interactive)
             self._clear_hover()
             return
         picked = self._artist_at_event(event)
@@ -1995,6 +2303,18 @@ class ChartCanvas(FigureCanvas):
                 0.0,
             )
             return
+        if target_type in {"annotation", "annotation_xy"} and isinstance(settings, AnnotationData):
+            if target_type == "annotation_xy" or settings.kind in {
+                "hline",
+                "vline",
+                "rect",
+                "ellipse",
+            }:
+                val_x, val_y = float(settings.xy_x), float(settings.xy_y)
+            else:
+                val_x, val_y = float(settings.text_x), float(settings.text_y)
+            self._finalize_drag_release(target_type, target_key, val_x, val_y)
+            return
         if settings is None:
             return
         self._move_drag_artist(artist, settings)
@@ -2076,6 +2396,15 @@ class ChartCanvas(FigureCanvas):
             )
         if target_type == "tick":
             return float(start_x), float(start_y)
+        if target_type in {"annotation", "annotation_xy"}:
+            settings = self._drag_settings(target_type, target_key)
+            if isinstance(settings, AnnotationData):
+                return self._pixel_to_annotation_xy(
+                    start_x,
+                    start_y,
+                    settings.coord_system,
+                )
+            return None
         settings = self._drag_settings(target_type, target_key)
         if settings is None:
             return None
@@ -2207,6 +2536,35 @@ class ChartCanvas(FigureCanvas):
             )
             return
 
+        if target_type in {"annotation", "annotation_xy"}:
+            settings = self._drag_settings(target_type, target_key)
+            if not isinstance(settings, AnnotationData):
+                return
+            cursor_position = self._event_annotation_xy(event, settings.coord_system)
+            if cursor_position is None:
+                return
+            cursor_x, cursor_y = drag_origin or cursor_position
+            if target_type == "annotation_xy" or settings.kind in {
+                "hline",
+                "vline",
+                "rect",
+                "ellipse",
+            }:
+                anchor_x, anchor_y = float(settings.xy_x), float(settings.xy_y)
+            else:
+                anchor_x, anchor_y = float(settings.text_x), float(settings.text_y)
+            self._activate_drag(
+                artist_id,
+                target_type,
+                target_key,
+                settings,
+                artist,
+                cursor_x - anchor_x,
+                cursor_y - anchor_y,
+                use_blit=False,
+            )
+            return
+
         settings = self._drag_settings(target_type, target_key)
         if settings is None:
             return
@@ -2224,7 +2582,13 @@ class ChartCanvas(FigureCanvas):
         artist_id: int,
         target_type: str,
         target_key: str,
-        settings: ExternalSvgShape | LegendTableSettings | AxisSettings | None,
+        settings: (
+            ExternalSvgShape
+            | LegendTableSettings
+            | AxisSettings
+            | AnnotationData
+            | None
+        ),
         artist: Artist,
         offset_left: float,
         offset_top: float,
@@ -2268,7 +2632,14 @@ class ChartCanvas(FigureCanvas):
     def _is_select_then_drag_target(target_type: str, artist: Artist) -> bool:
         """Return whether a target requires selection before dragging."""
 
-        if target_type in {"external_shape", "legend_table", "title", "axis_title"}:
+        if target_type in {
+            "external_shape",
+            "legend_table",
+            "title",
+            "axis_title",
+            "annotation",
+            "annotation_xy",
+        }:
             return True
         if target_type == "tick":
             return isinstance(artist, Text)
@@ -2306,6 +2677,16 @@ class ChartCanvas(FigureCanvas):
                 settings,
             )
             return
+        if target_type in {"annotation", "annotation_xy"} and isinstance(
+            settings, AnnotationData
+        ):
+            self._continue_annotation_drag(
+                event,
+                target_type,
+                target_key,
+                settings,
+            )
+            return
         if settings is None:
             return
         cursor_position = self._event_left_top(event, settings.coordinate_target)
@@ -2333,6 +2714,72 @@ class ChartCanvas(FigureCanvas):
             float(settings.top),
         )
         self._draw_drag_frame(artist)
+
+    def _continue_annotation_drag(
+        self,
+        event: Any,
+        target_type: str,
+        target_key: str,
+        settings: AnnotationData,
+    ) -> None:
+        cursor_position = self._event_annotation_xy(event, settings.coord_system)
+        if cursor_position is None:
+            return
+        cursor_x, cursor_y = cursor_position
+        offset_x, offset_y = self._drag_offset
+        new_x = cursor_x - offset_x
+        new_y = cursor_y - offset_y
+        if not (math.isfinite(new_x) and math.isfinite(new_y)):
+            return
+
+        entry = self._annotation_artists.get(target_key, {})
+        main_artist = entry.get("main")
+        label_artist = entry.get("label")
+        tip_artist = entry.get("tip")
+
+        if target_type == "annotation_xy":
+            settings.xy_x = new_x
+            settings.xy_y = new_y
+            if main_artist is not None and hasattr(main_artist, "xy"):
+                main_artist.xy = (new_x, new_y)
+            if tip_artist is not None:
+                tip_artist.set_data([new_x], [new_y])
+            out_x, out_y = new_x, new_y
+        elif settings.kind == "hline":
+            settings.xy_y = new_y
+            if main_artist is not None:
+                main_artist.set_ydata([new_y, new_y])
+            if label_artist is not None:
+                label_artist.set_position((0.99, new_y))
+            out_x, out_y = float(settings.xy_x), new_y
+        elif settings.kind == "vline":
+            settings.xy_x = new_x
+            if main_artist is not None:
+                main_artist.set_xdata([new_x, new_x])
+            if label_artist is not None:
+                label_artist.set_position((new_x, 0.99))
+            out_x, out_y = new_x, float(settings.xy_y)
+        elif settings.kind in {"rect", "ellipse"}:
+            settings.xy_x = new_x
+            settings.xy_y = new_y
+            if isinstance(main_artist, Rectangle):
+                w = main_artist.get_width()
+                h = main_artist.get_height()
+                main_artist.set_xy((new_x - w * 0.5, new_y - h * 0.5))
+            elif isinstance(main_artist, Ellipse):
+                main_artist.set_center((new_x, new_y))
+            if label_artist is not None:
+                label_artist.set_position((new_x, new_y))
+            out_x, out_y = new_x, new_y
+        else:  # text / callout body
+            settings.text_x = new_x
+            settings.text_y = new_y
+            if main_artist is not None:
+                main_artist.set_position((new_x, new_y))
+            out_x, out_y = new_x, new_y
+
+        self._emit_drag_moved(target_type, target_key, out_x, out_y)
+        self.draw_idle()
 
     def _continue_legend_drag(
         self,
@@ -3024,10 +3471,16 @@ class ChartCanvas(FigureCanvas):
         ExternalSvgShape
         | LegendTableSettings
         | AxisSettings
+        | AnnotationData
         | None
     ):
         """Return draggable settings for a registered target."""
 
+        if target_type in {"annotation", "annotation_xy"} and self._chart_model is not None:
+            for ann in self._chart_model.annotations:
+                if ann.key == target_key:
+                    return ann
+            return None
         if target_type in {"axis_title", "tick"} and self._chart_model is not None:
             return self._chart_model.axis_settings(target_key)
         if target_type == "legend_table" and self._chart_model is not None:

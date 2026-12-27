@@ -76,6 +76,10 @@ def studio_stylesheet(font_stack: str) -> str:
         background: #FFFFFF;
         border-bottom: 1px solid #E2E8F0;
     }
+    QFrame#inspectorFooterBar {
+        background: #FFFFFF;
+        border-top: 1px solid #E2E8F0;
+    }
     QScrollArea#inspectorScroll {
         background: transparent;
         border: 0;
@@ -202,7 +206,7 @@ def studio_stylesheet(font_stack: str) -> str:
         border: 1px solid #1D4ED8;
         color: #FFFFFF;
         font-weight: 700;
-        padding: 5px 14px;
+        padding: 5px 11px;
         border-radius: 7px;
     }
     QPushButton#primaryAccentButton:hover {
@@ -221,8 +225,12 @@ def studio_stylesheet(font_stack: str) -> str:
         background: #FFFFFF;
         border: 1px solid #CBD5E1;
         border-radius: 6px;
-        padding: 4px 10px;
+        padding: 4px 6px;
         font-weight: 600;
+    }
+    QPushButton::menu-indicator {
+        image: none;
+        width: 0px;
     }
     QPushButton#toolbarButton:hover {
         background: #F1F5F9;
@@ -246,6 +254,31 @@ def studio_stylesheet(font_stack: str) -> str:
         background: #EFF6FF;
         border-color: #93C5FD;
         color: #1D4ED8;
+    }
+
+    QPushButton#inspectorDetailButton {
+        background: #EFF6FF;
+        border: 1px solid #93C5FD;
+        border-radius: 6px;
+        color: #1D4ED8;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        min-height: 20px;
+    }
+    QPushButton#inspectorDetailButton:hover {
+        background: #DBEAFE;
+        border-color: #3B82F6;
+        color: #1E40AF;
+    }
+    QPushButton#inspectorDetailButton:pressed {
+        background: #BFDBFE;
+        border-color: #2563EB;
+    }
+    QPushButton#inspectorDetailButton:disabled {
+        background: #F8FAFC;
+        border-color: #E2E8F0;
+        color: #94A3B8;
     }
 
     /* Segmented Control */
@@ -511,6 +544,33 @@ def studio_stylesheet(font_stack: str) -> str:
     }
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
         background: transparent;
+    }
+
+    /* Tables */
+    QTableWidget {
+        background: #FFFFFF;
+        alternate-background-color: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 6px;
+        gridline-color: #E2E8F0;
+        color: #0F172A;
+        font-size: 12px;
+        selection-background-color: #EFF6FF;
+        selection-color: #1D4ED8;
+    }
+    QTableWidget::item:selected {
+        background: #EFF6FF;
+        color: #1D4ED8;
+    }
+    QHeaderView::section {
+        background: #F8FAFC;
+        color: #334155;
+        font-size: 11px;
+        font-weight: 700;
+        border: 0;
+        border-right: 1px solid #E2E8F0;
+        border-bottom: 1px solid #CBD5E1;
+        padding: 4px 6px;
     }
     QAbstractScrollArea::corner {
         background: transparent;

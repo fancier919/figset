@@ -56,7 +56,6 @@ class SeriesPanel(QWidget):
     chart_edited = Signal(str)
     series_visibility_changed = Signal(set)
     series_selected = Signal(str)
-    detail_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -171,18 +170,9 @@ class SeriesPanel(QWidget):
 
         self.data_labels_check = QCheckBox("点に値ラベルを表示")
         self.data_labels_check.toggled.connect(self._on_data_labels_changed)
-        self.detail_style_btn = QPushButton("詳細設定...")
-        self.detail_style_btn.setObjectName("subtleChip")
-        self.detail_style_btn.setToolTip(
-            "重ね順・透過度・マーカー枠幅・ラベル詳細・引き出しラベルを別ウィンドウで編集"
-        )
-        self.detail_style_btn.clicked.connect(
-            lambda: self.detail_requested.emit(self._selected_key or "")
-        )
         prop_card.add_row(
             "ラベル",
             self.data_labels_check,
-            self.detail_style_btn,
             label_width=64,
         )
         root.addWidget(prop_card)

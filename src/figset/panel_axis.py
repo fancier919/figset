@@ -71,7 +71,6 @@ class AxisPanel(QWidget):
 
     chart_edited = Signal(str)
     axis_selected = Signal(str)
-    detail_requested = Signal(str)
 
     def __init__(
         self,
@@ -375,21 +374,11 @@ class AxisPanel(QWidget):
             label_width=68,
         )
 
-        btn_row = QWidget()
-        btn_layout = QHBoxLayout(btn_row)
-        btn_layout.setContentsMargins(0, 0, 0, 0)
-        btn_layout.setSpacing(6)
-        self.detail_style_btn = QPushButton("詳細スタイル...")
-        self.detail_style_btn.setObjectName("subtleChip")
-        self.detail_style_btn.setToolTip("距離・グリッド線種・目盛線・文字色を別ウィンドウで編集")
-        self.detail_style_btn.clicked.connect(lambda: self.detail_requested.emit(self._axis_key))
         self.copy_axis_style_btn = QPushButton("他の軸へコピー")
         self.copy_axis_style_btn.setObjectName("subtleChip")
         self.copy_axis_style_btn.setToolTip("この軸の体裁（書式・目盛・グリッド・色）を他の軸にもコピー")
         self.copy_axis_style_btn.clicked.connect(self._on_copy_style_to_all)
-        btn_layout.addWidget(self.detail_style_btn, stretch=1)
-        btn_layout.addWidget(self.copy_axis_style_btn, stretch=1)
-        style_card.add_widget(btn_row)
+        style_card.add_widget(self.copy_axis_style_btn)
         root.addWidget(style_card)
 
         root.addStretch(1)

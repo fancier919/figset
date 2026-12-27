@@ -30,12 +30,14 @@ LegendPositionMode = Literal["preset", "manual"]
 LegendLayoutDirection = Literal["vertical", "horizontal"]
 LegendTableCellMode = Literal["line_marker", "line", "marker", "none"]
 CoordinateTarget = Literal["chart", "plot"]
+AnnotationKind = Literal["text", "callout", "hline", "vline", "rect", "ellipse"]
+AnnotationCoordSystem = Literal["data", "axes"]
 MplPostCommandErrorPolicy = Literal["continue", "stop"]
 
 
 @dataclass(slots=True)
 class AnnotationData:
-    """A free matplotlib-style annotation on the chart."""
+    """A free annotation, reference line, or simple shape on the chart."""
 
     key: str
     text: str = "Annotation"
@@ -53,6 +55,13 @@ class AnnotationData:
     box_face_color: str = "#ffffff"
     box_face_alpha: float = 0.0
     box_edge_alpha: float = 0.0
+    kind: AnnotationKind = "callout"
+    coord_system: AnnotationCoordSystem = "data"
+    width: float = 0.2
+    height: float = 0.2
+    font_bold: bool = False
+    line_style: AxisLineStyle = "solid"
+    line_width: float = 1.2
 
 
 @dataclass(slots=True)
