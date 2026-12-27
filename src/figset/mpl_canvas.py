@@ -32,6 +32,7 @@ from .models import (
     AnnotationData,
     AxisSettings,
     ChartModel,
+    ErrorBarSettings,
     ExternalSvgShape,
     LegendTableSettings,
     SeriesData,
@@ -1254,6 +1255,19 @@ class ChartCanvas(FigureCanvas):
             result = line
 
         if stacked_label_x is not None and stacked_label_y is not None:
+            err_anchor_x = x_plot if render_kind == "column" else stacked_tips
+            err_anchor_y = stacked_tips if render_kind == "column" else y_plot
+            self._draw_error_bars(
+                chart,
+                series,
+                axes,
+                render_kind,
+                err_anchor_x,
+                err_anchor_y,
+                source_indices,
+                result,
+                percent_bases=stack_entry[1] if stack_entry is not None else None,
+            )
             self._draw_data_labels(
                 series,
                 axes,
@@ -1262,13 +1276,205 @@ class ChartCanvas(FigureCanvas):
                 x_values,
                 stacked_value_labels if stacked_value_labels is not None else y_values,
             )
-            callout_x = x_plot if render_kind == "column" else stacked_tips
-            callout_y = stacked_tips if render_kind == "column" else y_plot
+            callout_x = err_anchor_x
+            callout_y = err_anchor_y
             self._draw_callout_label(series, axes, callout_x, callout_y)
         else:
+            self._draw_error_bars(
+                chart,
+                series,
+                axes,
+                render_kind,
+                x_plot,
+                y_plot,
+                source_indices,
+                result,
+            )
             self._draw_data_labels(series, axes, x_plot, y_plot, x_values, y_values)
             self._draw_callout_label(series, axes, x_plot, y_plot)
         return result
+
+    @staticmethod
+    def _is_valid_error_coord(value: Any) -> bool:
+        if value is None or isinstance(value, bool):
+            return False
+        if isinstance(value, (int, float, np.number)):
+            return math.isfinite(float(value))
+        return True
+
+    @staticmethod
+    def _resolve_error_deltas(
+        settings: ErrorBarSettings,
+        base_values: list[Any],
+        source_indices: list[int],
+        percent_bases: list[Any] | None = None,
+    ) -> tuple[list[float], list[float]] | None:
+        """Compute per-point (minus, plus) non-negative error deltas."""
+        if not settings.visible:
+            return None
+        lows: list[float] = []
+        highs: list[float] = []
+        has_nonzero = False
+        for pos, src_idx in enumerate(source_indices):
+            if pos >= len(base_values):
+                lows.append(0.0)
+                highs.append(0.0)
+                continue
+            v = base_values[pos]
+            if not isinstance(v, (int, float, np.number)) or isinstance(v, bool) or not math.isfinite(float(v)):
+                lows.append(0.0)
+                highs.append(0.0)
+                continue
+            vf = float(v)
+            pct_raw = percent_bases[pos] if (percent_bases is not None and pos < len(percent_bases)) else vf
+            if isinstance(pct_raw, (int, float, np.number)) and not isinstance(pct_raw, bool) and math.isfinite(float(pct_raw)):
+                pct_base = float(pct_raw)
+            else:
+                pct_base = vf
+
+            if settings.mode == "fixed":
+                delta = max(0.0, float(settings.fixed_value))
+                minus_d = delta
+                plus_d = delta
+            elif settings.mode == "percent":
+                delta = abs(pct_base) * max(0.0, float(settings.fixed_value)) / 100.0
+                minus_d = delta
+                plus_d = delta
+            elif settings.mode == "delta":
+                raw_p = settings.plus_values[src_idx] if src_idx < len(settings.plus_values) else float("nan")
+                if settings.minus_values:
+                    raw_m = settings.minus_values[src_idx] if src_idx < len(settings.minus_values) else float("nan")
+                else:
+                    raw_m = raw_p
+                plus_d = max(0.0, float(raw_p)) if math.isfinite(raw_p) else 0.0
+                minus_d = max(0.0, float(raw_m)) if math.isfinite(raw_m) else 0.0
+            else:  # "bounds"
+                raw_max = settings.plus_values[src_idx] if src_idx < len(settings.plus_values) else float("nan")
+                raw_min = settings.minus_values[src_idx] if src_idx < len(settings.minus_values) else float("nan")
+                plus_d = max(0.0, float(raw_max) - vf) if math.isfinite(raw_max) else 0.0
+                minus_d = max(0.0, vf - float(raw_min)) if math.isfinite(raw_min) else 0.0
+
+            if settings.include == "plus":
+                minus_d = 0.0
+            elif settings.include == "minus":
+                plus_d = 0.0
+
+            if minus_d > 0.0 or plus_d > 0.0:
+                has_nonzero = True
+            lows.append(minus_d)
+            highs.append(plus_d)
+        if not has_nonzero:
+            return None
+        return lows, highs
+
+    def _draw_error_bars(
+        self,
+        chart: ChartModel,
+        series: SeriesData,
+        axes: Any,
+        render_kind: str,
+        anchor_x: list[Any],
+        anchor_y: list[Any],
+        source_indices: list[int],
+        result: Any,
+        *,
+        percent_bases: list[Any] | None = None,
+    ) -> None:
+        if not (series.y_error_bars.visible or series.x_error_bars.visible):
+            return
+        try:
+            fallback_color = to_hex(sample_style_from_handle(series, result)["color"])
+        except Exception:
+            fallback_color = series.color or "#334155"
+
+        def _render_one(
+            direction_key: str,
+            settings: ErrorBarSettings,
+            orientation: str,
+            base_vals: list[Any],
+            pct_bases: list[Any] | None,
+        ) -> None:
+            resolved = self._resolve_error_deltas(
+                settings,
+                base_vals,
+                source_indices,
+                percent_bases=pct_bases,
+            )
+            if resolved is None:
+                return
+            lows, highs = resolved
+            px: list[Any] = []
+            py: list[Any] = []
+            pl: list[float] = []
+            ph: list[float] = []
+            for i in range(min(len(anchor_x), len(anchor_y), len(lows), len(highs))):
+                if not self._is_valid_error_coord(anchor_x[i]) or not self._is_valid_error_coord(anchor_y[i]):
+                    continue
+                if lows[i] <= 0.0 and highs[i] <= 0.0:
+                    continue
+                px.append(anchor_x[i])
+                py.append(anchor_y[i])
+                pl.append(lows[i])
+                ph.append(highs[i])
+            if not px:
+                return
+
+            ecolor = settings.color or fallback_color
+            capsize = float(settings.cap_size) if settings.cap_visible else 0.0
+            alpha = clamp_fraction(series.opacity)
+            err_kwargs: dict[str, Any] = {
+                "fmt": "none",
+                "ecolor": ecolor,
+                "elinewidth": float(settings.line_width),
+                "capsize": capsize,
+                "capthick": float(settings.line_width),
+                "alpha": alpha,
+                "zorder": series_zorder(series) + 0.1,
+                "label": "_nolegend_",
+            }
+            if orientation == "y":
+                container = axes.errorbar(px, py, yerr=[pl, ph], **err_kwargs)
+            else:
+                container = axes.errorbar(px, py, xerr=[pl, ph], **err_kwargs)
+
+            gid = f"error_bar_{direction_key}_{series.key}"
+            caplines = container.lines[1] if len(container.lines) > 1 else ()
+            if capsize > 0.0 and len(caplines) >= 2:
+                low_cap, high_cap = caplines[0], caplines[1]
+                if orientation == "y":
+                    low_y = np.array(low_cap.get_ydata(), dtype=float)
+                    high_y = np.array(high_cap.get_ydata(), dtype=float)
+                    for idx_pt in range(min(len(pl), len(low_y))):
+                        if pl[idx_pt] <= 0.0:
+                            low_y[idx_pt] = float("nan")
+                    for idx_pt in range(min(len(ph), len(high_y))):
+                        if ph[idx_pt] <= 0.0:
+                            high_y[idx_pt] = float("nan")
+                    low_cap.set_ydata(low_y)
+                    high_cap.set_ydata(high_y)
+                else:
+                    low_x = np.array(low_cap.get_xdata(), dtype=float)
+                    high_x = np.array(high_cap.get_xdata(), dtype=float)
+                    for idx_pt in range(min(len(pl), len(low_x))):
+                        if pl[idx_pt] <= 0.0:
+                            low_x[idx_pt] = float("nan")
+                    for idx_pt in range(min(len(ph), len(high_x))):
+                        if ph[idx_pt] <= 0.0:
+                            high_x[idx_pt] = float("nan")
+                    low_cap.set_xdata(low_x)
+                    high_cap.set_xdata(high_x)
+            for capline in caplines:
+                capline.set_gid(gid)
+            for barlinecol in container.lines[2] if len(container.lines) > 2 else ():
+                barlinecol.set_gid(gid)
+
+        if render_kind == "bar":
+            _render_one("y", series.y_error_bars, "x", anchor_x, percent_bases)
+        else:
+            _render_one("y", series.y_error_bars, "y", anchor_y, percent_bases)
+
+        if chart.x_mode == "value" and render_kind in {"line", "scatter"}:
+            _render_one("x", series.x_error_bars, "x", anchor_x, None)
 
     @staticmethod
     def _bar_stack_position_key(value: Any) -> Any:
@@ -4764,12 +4970,44 @@ class ChartCanvas(FigureCanvas):
         values: list[float] = []
         axis_name = axis_dimension(axis_key)
         is_secondary = axis_key.endswith("_secondary")
+        target_axis = chart.axis_settings(axis_key)
+        is_log = target_axis is not None and target_axis.scale == "log"
+        stack_plan: dict[str, tuple[list[float], list[float]]] = {}
         stack_extents: dict[tuple[bool, str], tuple[float, float]] = {}
         if chart.bar_placement in {"stacked", "stacked100"}:
-            _, stack_extents = self._compute_bar_stack_plan(chart, visible_series)
+            stack_plan, stack_extents = self._compute_bar_stack_plan(chart, visible_series)
             stacked_range = stack_extents.get((is_secondary, axis_name))
             if stacked_range is not None:
                 values.extend((stacked_range[0], stacked_range[1]))
+
+        def _extend_with_errors(
+            base_vals: list[Any],
+            lows: list[float],
+            highs: list[float],
+            y_filter: list[Any] | None = None,
+        ) -> None:
+            for idx_pt in range(min(len(base_vals), len(lows), len(highs))):
+                if y_filter is not None and (
+                    idx_pt >= len(y_filter)
+                    or not isinstance(y_filter[idx_pt], (int, float, np.number))
+                    or not math.isfinite(float(y_filter[idx_pt]))
+                ):
+                    continue
+                if lows[idx_pt] <= 0.0 and highs[idx_pt] <= 0.0:
+                    continue
+                raw_b = base_vals[idx_pt]
+                if not isinstance(raw_b, (int, float, np.number)) or isinstance(raw_b, bool):
+                    continue
+                bf = float(raw_b)
+                if not math.isfinite(bf):
+                    continue
+                lo_val = bf - lows[idx_pt]
+                hi_val = bf + highs[idx_pt]
+                if not is_log or lo_val > 0.0:
+                    values.append(lo_val)
+                if not is_log or hi_val > 0.0:
+                    values.append(hi_val)
+
         for series in chart.series:
             if series.is_filtered:
                 continue
@@ -4778,13 +5016,12 @@ class ChartCanvas(FigureCanvas):
             if (series.axis_group == "xlSecondary") != is_secondary:
                 continue
             render_kind = self._effective_render_kind(chart, series)
-            if (
+            is_stacked_value_axis = (
                 chart.bar_placement in {"stacked", "stacked100"}
                 and render_kind in {"column", "bar"}
                 and ("y" if render_kind == "column" else "x") == axis_name
-            ):
-                continue
-            x_values, y_values, _indices = point_values(chart, series)
+            )
+            x_values, y_values, source_indices = point_values(chart, series)
             if not y_values:
                 continue
             x_plot, y_plot = self._plot_values(
@@ -4794,10 +5031,49 @@ class ChartCanvas(FigureCanvas):
                 y_values,
                 series,
             )
-            axis_values = x_plot if axis_name == "x" else y_plot
-            if chart.x_mode != "category":
-                axis_values = [value for value, y in zip(axis_values, y_values) if math.isfinite(y)]
-            values.extend(numeric_values(axis_values))
+            if not is_stacked_value_axis:
+                axis_values = x_plot if axis_name == "x" else y_plot
+                if chart.x_mode != "category":
+                    axis_values = [value for value, y in zip(axis_values, y_values) if math.isfinite(y)]
+                values.extend(numeric_values(axis_values))
+
+            # Expand extent for visible Y error bars (mapped to X on horizontal bar charts)
+            y_err_dim = "x" if render_kind == "bar" else "y"
+            if series.y_error_bars.visible and y_err_dim == axis_name:
+                if series.key in stack_plan and render_kind in {"column", "bar"}:
+                    bases, heights = stack_plan[series.key]
+                    stacked_tips = [
+                        b + h if math.isfinite(h) else float("nan")
+                        for b, h in zip(bases, heights)
+                    ]
+                    err_bases = stacked_tips
+                    pct_bases: list[Any] | None = heights
+                else:
+                    err_bases = x_plot if render_kind == "bar" else y_plot
+                    pct_bases = None
+                resolved_y = self._resolve_error_deltas(
+                    series.y_error_bars,
+                    err_bases,
+                    source_indices,
+                    percent_bases=pct_bases,
+                )
+                if resolved_y is not None:
+                    _extend_with_errors(err_bases, resolved_y[0], resolved_y[1])
+
+            # Expand extent for visible X error bars on value-X line/scatter series
+            if (
+                series.x_error_bars.visible
+                and axis_name == "x"
+                and chart.x_mode == "value"
+                and render_kind in {"line", "scatter"}
+            ):
+                resolved_x = self._resolve_error_deltas(
+                    series.x_error_bars,
+                    x_plot,
+                    source_indices,
+                )
+                if resolved_x is not None:
+                    _extend_with_errors(x_plot, resolved_x[0], resolved_x[1], y_filter=y_values)
         if not values:
             return None
         return min(values), max(values)

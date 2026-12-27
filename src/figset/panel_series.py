@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import re
+
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .models import AxisSettings, ChartModel, SeriesData
+from .models import AxisSettings, ChartModel, ErrorBarSettings, SeriesData
 from .series_types import effective_render_kind, series_type_allowed, set_series_type
 from .style_recipes import apply_standard_series_cycle
 from .widgets import (
@@ -48,6 +51,78 @@ LABEL_POSITION_ITEMS: tuple[tuple[str, str], ...] = (
     ("下", "below"),
     ("左", "left"),
 )
+
+ERROR_BAR_MODE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("固定値 (±)", "fixed"),
+    ("比率 (%)", "percent"),
+    ("±差分 (Plus/Minus)", "delta"),
+    ("上下限 (Min/Max)", "bounds"),
+)
+
+ERROR_BAR_INCLUDE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("両側", "both"),
+    ("＋側のみ", "plus"),
+    ("－側のみ", "minus"),
+)
+
+_EMPTY_ERROR_TOKENS = {"", "-", "null", "none", "nan", "#n/a", "n/a"}
+
+
+def _parse_single_error_token(token: str) -> float:
+    cleaned = token.strip()
+    if cleaned.lower() in _EMPTY_ERROR_TOKENS:
+        return float("nan")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return float("nan")
+
+
+def parse_error_number_list(text: str) -> list[float]:
+    """Parse comma-, tab-, semicolon-, newline-, or space-separated error numbers."""
+    stripped = text.strip(" \r\n\t")
+    if not stripped:
+        return []
+    if any(sep in stripped for sep in (",", ";", "\t", "\n", "\r")):
+        raw_tokens = re.split(r"[\t\r\n,;]+", stripped)
+        return [_parse_single_error_token(tok) for tok in raw_tokens]
+    return [_parse_single_error_token(tok) for tok in stripped.split()]
+
+
+def format_error_number_list(values: list[float]) -> str:
+    """Format error value arrays concisely for inline editing."""
+    parts: list[str] = []
+    for value in values:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+            parts.append(f"{float(value):g}")
+        else:
+            parts.append("-")
+    return ", ".join(parts)
+
+
+def parse_clipboard_error_columns(text: str, mode: str) -> tuple[list[float], list[float], bool]:
+    """Parse 1-column or 2-column tab-separated Excel clipboard text for error bars."""
+    lines = [line for line in text.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if not lines:
+        return [], [], False
+
+    if any("\t" in line for line in lines):
+        col0: list[float] = []
+        col1: list[float] = []
+        for line in lines:
+            parts = line.split("\t")
+            col0.append(_parse_single_error_token(parts[0]) if len(parts) >= 1 else float("nan"))
+            col1.append(_parse_single_error_token(parts[1]) if len(parts) >= 2 else float("nan"))
+        if mode == "bounds":
+            return col1, col0, True  # plus=Max(col1), minus=Min(col0)
+        return col0, col1, True  # plus=Plus(col0), minus=Minus(col1)
+
+    single = parse_error_number_list("\n".join(lines))
+    return single, [], False
 
 
 class SeriesPanel(QWidget):
@@ -561,6 +636,7 @@ class SeriesDetailDialog(QDialog):
         self._positioned_once = False
         self._chart: ChartModel | None = None
         self._selected_key: str | None = None
+        self._error_axis: str = "y"
         self._syncing = False
 
         root = QVBoxLayout(self)
@@ -728,6 +804,145 @@ class SeriesDetailDialog(QDialog):
             label_width=76,
         )
         body_layout.addWidget(callout_card)
+
+        # Card 4: Error Bars (collapsible so dialog stays compact by default)
+        self.error_bar_card = SectionCard("エラーバー", collapsible=True, collapsed=True)
+        self.err_axis_seg = SegmentedControl([("y", "Y誤差"), ("x", "X誤差")])
+        self.err_axis_seg.changed.connect(self._on_error_axis_changed)
+        self.err_vis_check = QCheckBox("表示")
+        self.err_vis_check.toggled.connect(self._on_error_bar_changed)
+        self.error_bar_card.add_row(
+            "方向・表示",
+            self.err_axis_seg,
+            self.err_vis_check,
+            label_width=68,
+        )
+
+        self.err_axis_hint = QLabel("")
+        self.err_axis_hint.setObjectName("mutedHint")
+        self.err_axis_hint.setWordWrap(True)
+        self.err_axis_hint.setVisible(False)
+        self.error_bar_card.add_widget(self.err_axis_hint)
+
+        self.err_mode_combo = NoWheelComboBox()
+        for label, val in ERROR_BAR_MODE_ITEMS:
+            self.err_mode_combo.addItem(label, val)
+        self.err_mode_combo.currentIndexChanged.connect(self._on_error_bar_changed)
+        self.err_include_combo = NoWheelComboBox()
+        for label, val in ERROR_BAR_INCLUDE_ITEMS:
+            self.err_include_combo.addItem(label, val)
+        self.err_include_combo.currentIndexChanged.connect(self._on_error_bar_changed)
+        self.error_bar_card.add_row(
+            "方式",
+            self.err_mode_combo,
+            self.err_include_combo,
+            label_width=68,
+        )
+
+        self.err_fixed_label = QLabel("誤差幅")
+        self.err_fixed_label.setObjectName("fieldLabel")
+        self.err_fixed_spin = NoWheelDoubleSpinBox()
+        self.err_fixed_spin.setRange(0.0, 1e9)
+        self.err_fixed_spin.setDecimals(3)
+        self.err_fixed_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.err_fixed_spin.setFixedWidth(104)
+        self.err_fixed_spin.valueChanged.connect(self._on_error_bar_changed)
+        self.err_fixed_row = self.error_bar_card.add_row(
+            self.err_fixed_label,
+            self.err_fixed_spin,
+            label_width=68,
+        )
+
+        self.err_array_container = QWidget()
+        arr_layout = QVBoxLayout(self.err_array_container)
+        arr_layout.setContentsMargins(0, 0, 0, 0)
+        arr_layout.setSpacing(6)
+
+        arr_toolbar = QHBoxLayout()
+        arr_toolbar.setContentsMargins(0, 0, 0, 0)
+        arr_toolbar.setSpacing(6)
+        self.err_count_label = QLabel("系列点数: 0")
+        self.err_count_label.setObjectName("mutedHint")
+        self.err_paste_btn = QPushButton("Excel列貼付")
+        self.err_paste_btn.setObjectName("subtleChip")
+        self.err_paste_btn.setToolTip(
+            "Excelからコピーした列を貼り付けます\n"
+            "±差分: 1列=上下対称 / 2列(タブ区切り)=Plus, Minus\n"
+            "上下限: 2列(タブ区切り)=Min, Max"
+        )
+        self.err_paste_btn.clicked.connect(self._on_error_bar_paste_clicked)
+        self.err_clear_btn = QPushButton("クリア")
+        self.err_clear_btn.setObjectName("subtleChip")
+        self.err_clear_btn.clicked.connect(self._on_error_bar_clear_clicked)
+        arr_toolbar.addWidget(self.err_count_label)
+        arr_toolbar.addStretch(1)
+        arr_toolbar.addWidget(self.err_paste_btn)
+        arr_toolbar.addWidget(self.err_clear_btn)
+        arr_layout.addLayout(arr_toolbar)
+
+        self.err_plus_label = QLabel("＋側 (Plus)")
+        self.err_plus_label.setObjectName("fieldLabel")
+        self.err_plus_edit = QLineEdit()
+        self.err_plus_edit.setPlaceholderText("例: 1.2, 0.8, 1.5（欠損は -）")
+        self.err_plus_edit.editingFinished.connect(self._on_error_bar_arrays_edited)
+        plus_row = QHBoxLayout()
+        plus_row.setContentsMargins(0, 0, 0, 0)
+        plus_row.setSpacing(6)
+        self.err_plus_label.setFixedWidth(78)
+        plus_row.addWidget(self.err_plus_label)
+        plus_row.addWidget(self.err_plus_edit, stretch=1)
+        arr_layout.addLayout(plus_row)
+
+        self.err_minus_label = QLabel("－側 (Minus)")
+        self.err_minus_label.setObjectName("fieldLabel")
+        self.err_minus_edit = QLineEdit()
+        self.err_minus_edit.setPlaceholderText("空欄なら＋側と同値（対称）")
+        self.err_minus_edit.editingFinished.connect(self._on_error_bar_arrays_edited)
+        minus_row = QHBoxLayout()
+        minus_row.setContentsMargins(0, 0, 0, 0)
+        minus_row.setSpacing(6)
+        self.err_minus_label.setFixedWidth(78)
+        minus_row.addWidget(self.err_minus_label)
+        minus_row.addWidget(self.err_minus_edit, stretch=1)
+        arr_layout.addLayout(minus_row)
+
+        self.error_bar_card.add_widget(self.err_array_container)
+
+        self.err_same_color_check = QCheckBox("系列と同色")
+        self.err_same_color_check.toggled.connect(self._on_error_bar_changed)
+        self.err_color_btn = ColorSwatchButton("#334155")
+        self.err_color_btn.color_changed.connect(lambda _c: self._on_error_bar_changed())
+        self.err_width_spin = NoWheelDoubleSpinBox()
+        self.err_width_spin.setRange(0.2, 8.0)
+        self.err_width_spin.setDecimals(1)
+        self.err_width_spin.set_step_profile(0.2, fine=0.1, coarse=0.5)
+        self.err_width_spin.setFixedWidth(64)
+        self.err_width_spin.valueChanged.connect(self._on_error_bar_changed)
+        self.error_bar_card.add_row(
+            "線色・太さ",
+            self.err_same_color_check,
+            self.err_color_btn,
+            ScrubLabel("pt", self.err_width_spin),
+            self.err_width_spin,
+            label_width=68,
+        )
+
+        self.err_cap_check = QCheckBox("キャップ")
+        self.err_cap_check.toggled.connect(self._on_error_bar_changed)
+        self.err_cap_size_spin = NoWheelDoubleSpinBox()
+        self.err_cap_size_spin.setRange(0.0, 20.0)
+        self.err_cap_size_spin.setDecimals(1)
+        self.err_cap_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.err_cap_size_spin.setFixedWidth(64)
+        self.err_cap_size_spin.valueChanged.connect(self._on_error_bar_changed)
+        self.error_bar_card.add_row(
+            "端点",
+            self.err_cap_check,
+            ScrubLabel("幅", self.err_cap_size_spin),
+            self.err_cap_size_spin,
+            label_width=68,
+        )
+        body_layout.addWidget(self.error_bar_card)
         body_layout.addStretch(1)
 
         # Footer row
@@ -821,6 +1036,8 @@ class SeriesDetailDialog(QDialog):
             self.callout_pos_combo.setCurrentIndex(max(cp_idx, 0))
             self.callout_color_btn.set_color(series.callout_label_color)
             self.callout_size_spin.setValue(float(series.callout_label_size))
+
+            self._sync_error_bar_controls(chart, series)
         finally:
             self.setUpdatesEnabled(True)
             self._syncing = False
@@ -913,3 +1130,183 @@ class SeriesDetailDialog(QDialog):
         for item in self._chart.series:
             item.marker_line_width = target
         self.chart_edited.emit("全系列のマーカー枠幅を統一")
+
+    def _current_error_bar(self, series: SeriesData | None = None) -> ErrorBarSettings | None:
+        target = series if series is not None else self._selected_series()
+        if target is None:
+            return None
+        return target.x_error_bars if self._error_axis == "x" else target.y_error_bars
+
+    def _sync_error_bar_controls(self, chart: ChartModel, series: SeriesData) -> None:
+        err = self._current_error_bar(series)
+        if err is None:
+            return
+        self.err_axis_seg.set_current(self._error_axis)
+        self.err_vis_check.setChecked(bool(err.visible))
+
+        render_kind = effective_render_kind(chart, series)
+        x_supported = chart.x_mode == "value" and render_kind in {"line", "scatter"}
+        show_x_hint = self._error_axis == "x" and not x_supported
+        self.err_axis_hint.setVisible(show_x_hint)
+        if show_x_hint:
+            self.err_axis_hint.setText("※ X誤差は数値Xの折れ線・散布図で描画されます（横棒の値誤差は「Y誤差」を使用）")
+
+        m_idx = self.err_mode_combo.findData(err.mode)
+        self.err_mode_combo.setCurrentIndex(max(m_idx, 0))
+        i_idx = self.err_include_combo.findData(err.include)
+        self.err_include_combo.setCurrentIndex(max(i_idx, 0))
+
+        is_fixed_like = err.mode in {"fixed", "percent"}
+        self.err_fixed_row.setVisible(is_fixed_like)
+        self.err_array_container.setVisible(not is_fixed_like)
+        if err.mode == "percent":
+            self.err_fixed_label.setText("比率 (%)")
+        else:
+            self.err_fixed_label.setText("誤差幅")
+        self.err_fixed_spin.setValue(float(err.fixed_value))
+
+        if err.mode == "bounds":
+            self.err_plus_label.setText("上限 (Max)")
+            self.err_minus_label.setText("下限 (Min)")
+            self.err_plus_edit.setPlaceholderText("例: 11.2, 20.8, 31.5（絶対値）")
+            self.err_minus_edit.setPlaceholderText("例: 8.8, 19.2, 28.5（絶対値）")
+        else:
+            self.err_plus_label.setText("＋側 (Plus)")
+            self.err_minus_label.setText("－側 (Minus)")
+            self.err_plus_edit.setPlaceholderText("例: 1.2, 0.8, 1.5（欠損は -）")
+            self.err_minus_edit.setPlaceholderText("空欄なら＋側と同値（対称）")
+
+        self.err_plus_edit.setText(format_error_number_list(err.plus_values))
+        self.err_minus_edit.setText(format_error_number_list(err.minus_values))
+        self.err_count_label.setText(
+            f"系列点数: {len(series.y_values)}（上={len(err.plus_values)} / 下={len(err.minus_values)}）"
+        )
+
+        same_color = not bool(err.color)
+        self.err_same_color_check.setChecked(same_color)
+        self.err_color_btn.setEnabled(not same_color)
+        self.err_color_btn.set_color(err.color or series.color or "#334155")
+        self.err_width_spin.setValue(float(err.line_width))
+        self.err_cap_check.setChecked(bool(err.cap_visible))
+        self.err_cap_size_spin.setEnabled(bool(err.cap_visible))
+        self.err_cap_size_spin.setValue(float(err.cap_size))
+
+    def _on_error_axis_changed(self, axis: str) -> None:
+        if self._syncing:
+            return
+        self._error_axis = "x" if axis == "x" else "y"
+        if self._chart is None:
+            return
+        series = self._selected_series()
+        if series is None:
+            return
+        self._syncing = True
+        try:
+            self._sync_error_bar_controls(self._chart, series)
+        finally:
+            self._syncing = False
+
+    def _on_error_bar_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        series = self._selected_series()
+        if series is None:
+            return
+        err = self._current_error_bar(series)
+        if err is None:
+            return
+        prev_mode = err.mode
+        err.visible = self.err_vis_check.isChecked()
+        err.mode = str(self.err_mode_combo.currentData() or "fixed")  # type: ignore[assignment]
+        err.include = str(self.err_include_combo.currentData() or "both")  # type: ignore[assignment]
+        err.fixed_value = max(0.0, float(self.err_fixed_spin.value()))
+        if err.mode in {"delta", "bounds"} and prev_mode == err.mode:
+            err.plus_values = parse_error_number_list(self.err_plus_edit.text())
+            err.minus_values = parse_error_number_list(self.err_minus_edit.text())
+        err.color = "" if self.err_same_color_check.isChecked() else self.err_color_btn.color()
+        err.line_width = max(0.2, float(self.err_width_spin.value()))
+        err.cap_visible = self.err_cap_check.isChecked()
+        err.cap_size = max(0.0, float(self.err_cap_size_spin.value()))
+
+        self._syncing = True
+        try:
+            self._sync_error_bar_controls(self._chart, series)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("エラーバー設定を変更")
+
+    def _on_error_bar_arrays_edited(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        series = self._selected_series()
+        if series is None:
+            return
+        err = self._current_error_bar(series)
+        if err is None:
+            return
+        err.plus_values = parse_error_number_list(self.err_plus_edit.text())
+        err.minus_values = parse_error_number_list(self.err_minus_edit.text())
+        if (err.plus_values or err.minus_values) and not err.visible:
+            err.visible = True
+        self._syncing = True
+        try:
+            self._sync_error_bar_controls(self._chart, series)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("エラーバー値を変更")
+
+    def apply_error_bar_paste_text(self, text: str) -> bool:
+        """Apply pasted Excel 1-column or 2-column error bar values."""
+        if self._chart is None:
+            return False
+        series = self._selected_series()
+        if series is None:
+            return False
+        err = self._current_error_bar(series)
+        if err is None:
+            return False
+        if err.mode in {"fixed", "percent"}:
+            err.mode = "delta"
+        plus_vals, minus_vals, is_two_col = parse_clipboard_error_columns(text, err.mode)
+        if not plus_vals and not minus_vals:
+            return False
+        if is_two_col:
+            err.plus_values = plus_vals
+            err.minus_values = minus_vals
+        elif err.mode == "bounds":
+            if self.err_minus_edit.hasFocus():
+                err.minus_values = plus_vals
+            else:
+                err.plus_values = plus_vals
+        else:
+            err.plus_values = plus_vals
+            err.minus_values = []
+        err.visible = True
+        self._syncing = True
+        try:
+            self._sync_error_bar_controls(self._chart, series)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("エラーバー値を貼付")
+        return True
+
+    def _on_error_bar_paste_clicked(self) -> None:
+        self.apply_error_bar_paste_text(QApplication.clipboard().text())
+
+    def _on_error_bar_clear_clicked(self) -> None:
+        if self._chart is None:
+            return
+        series = self._selected_series()
+        if series is None:
+            return
+        err = self._current_error_bar(series)
+        if err is None:
+            return
+        err.plus_values = []
+        err.minus_values = []
+        self._syncing = True
+        try:
+            self._sync_error_bar_controls(self._chart, series)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("エラーバー値をクリア")

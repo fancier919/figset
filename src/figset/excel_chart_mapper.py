@@ -12,6 +12,7 @@ from .models import (
     ChartTypeMode,
     ChartModel,
     CoordinateMode,
+    ErrorBarSettings,
     RenderKind,
     SeriesData,
     SizeSettings,
@@ -287,6 +288,9 @@ class ExcelChartMapper:
         if not isinstance(data_label_font, dict):
             data_label_font = {}
         data_label_color = self._rgb_to_hex(data_label_font.get("Color"))
+        error_bars = data.get("ErrorBars")
+        if not isinstance(error_bars, dict):
+            error_bars = {}
 
         return SeriesData(
             key=key,
@@ -327,7 +331,109 @@ class ExcelChartMapper:
             ),
             data_label_color=data_label_color or "#334155",
             data_label_size=self._optional_float(data_label_font.get("Size")) or 9.0,
+            y_error_bars=self._error_bar_settings(error_bars.get("Y")),
+            x_error_bars=self._error_bar_settings(error_bars.get("X")),
             raw=data,
+        )
+
+    def _error_bar_settings(self, raw: Any) -> ErrorBarSettings:
+        if not isinstance(raw, dict):
+            return ErrorBarSettings()
+
+        has_bounds = "Max" in raw or "Min" in raw
+        has_delta = "Plus" in raw or "Minus" in raw
+        has_value = "Value" in raw and raw.get("Value") is not None
+
+        if "Visible" in raw:
+            visible = self._truthy(raw.get("Visible"))
+        else:
+            visible = bool(has_bounds or has_delta or has_value)
+
+        raw_mode = str(raw.get("Mode") or "").strip().lower()
+        mode_map = {
+            "fixed": "fixed",
+            "fixedval": "fixed",
+            "percent": "percent",
+            "percentage": "percent",
+            "delta": "delta",
+            "custom": "delta",
+            "cust": "delta",
+            "bounds": "bounds",
+            "minmax": "bounds",
+            "range": "bounds",
+        }
+        mode = mode_map.get(raw_mode)
+        if mode is None:
+            if has_bounds:
+                mode = "bounds"
+            elif has_delta:
+                mode = "delta"
+            else:
+                mode = "fixed"
+
+        raw_include = str(raw.get("Include") or "both").strip().lower()
+        if raw_include in {"plus", "xlerrorbarincludeplusvalues"}:
+            include = "plus"
+        elif raw_include in {"minus", "xlerrorbarincludeminusvalues"}:
+            include = "minus"
+        else:
+            include = "both"
+
+        fixed_value = max(0.0, self._optional_float(raw.get("Value")) or 0.0)
+        if mode == "bounds":
+            plus_values = self._number_list(raw.get("Max"))
+            minus_values = self._number_list(raw.get("Min"))
+        else:
+            plus_values = self._number_list(raw.get("Plus"))
+            minus_values = self._number_list(raw.get("Minus"))
+
+        if "Cap" in raw:
+            cap_visible = self._truthy(raw.get("Cap"))
+        elif "EndStyle" in raw:
+            cap_visible = str(raw.get("EndStyle") or "").strip().lower() not in {
+                "xlnocap",
+                "2",
+                "false",
+                "0",
+                "none",
+            }
+        else:
+            cap_visible = True
+
+        cap_size = self._optional_float(raw.get("CapSize"))
+        if cap_size is None:
+            cap_size = 3.0
+
+        fmt = raw.get("Format")
+        line = fmt.get("Line") if isinstance(fmt, dict) else None
+        if not isinstance(line, dict):
+            line = {}
+        fore_color = line.get("ForeColor")
+        fore_rgb = fore_color.get("RGB") if isinstance(fore_color, dict) else None
+
+        raw_color = raw.get("Color")
+        if isinstance(raw_color, str) and raw_color.strip():
+            color = raw_color.strip()
+        else:
+            color = self._rgb_to_hex(raw_color) or self._rgb_to_hex(fore_rgb) or ""
+
+        line_width = (
+            self._optional_float(raw.get("LineWidth"))
+            or self._optional_float(line.get("Weight"))
+            or 1.0
+        )
+
+        return ErrorBarSettings(
+            visible=visible,
+            mode=mode,  # type: ignore[arg-type]
+            include=include,  # type: ignore[arg-type]
+            fixed_value=fixed_value,
+            plus_values=plus_values,
+            minus_values=minus_values,
+            color=color,
+            line_width=line_width,
+            cap_size=cap_size,
+            cap_visible=cap_visible,
         )
 
     @staticmethod

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -36,7 +38,7 @@ from PySide6.QtWidgets import (
 from figset.app_state import chart_from_app_state, chart_to_app_state
 from figset.excel_chart_loader import load_chart_json
 from figset.excel_chart_mapper import ExcelChartMapper
-from figset.models import AxisSettings, ChartModel, SeriesData
+from figset.models import AxisSettings, ChartModel, ErrorBarSettings, SeriesData
 from figset.mpl_canvas import ChartCanvas
 from figset.plot_geometry import resolved_plot_rect_px
 from figset.preview_feedback import DEFAULT_HOVER_FEEDBACK_DELAY_SECONDS
@@ -3204,6 +3206,334 @@ def create_plugin():
                 window.resize(1100, 800)
                 app.processEvents()
                 self.assertEqual(window.splitter.sizes()[1], 450)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+
+    def test_error_bars_excel_mapping_and_app_state_roundtrip(self) -> None:
+        raw_payload = {
+            "UnifiedChartType": "xlXYScatterLines",
+            "Title": {"Text": "ErrorBars Mapping"},
+            "Axes": {"ScaleType": {"x_primary": "xlScaleLinear", "y_primary": "xlScaleLinear"}},
+            "Serieses": {
+                "bounds_s": {
+                    "Name": "Bounds Series",
+                    "ChartType": "xlXYScatterLines",
+                    "XValues": [1.0, 2.0, 3.0],
+                    "Values": [10.0, 20.0, 30.0],
+                    "ErrorBars": {
+                        "Y": {
+                            "Visible": True,
+                            "Max": [11.5, 22.0, None],
+                            "Min": [8.5, 19.0, 27.5],
+                            "Cap": False,
+                            "Color": "#ef4444",
+                            "LineWidth": 1.5,
+                        },
+                        "X": {
+                            "Visible": True,
+                            "Plus": [0.2, 0.3, 0.4],
+                            "Include": "xlErrorBarIncludePlusValues",
+                            "EndStyle": "xlNoCap",
+                        },
+                    },
+                },
+                "pct_s": {
+                    "Name": "Percent Series",
+                    "ChartType": "xlXYScatterLines",
+                    "XValues": [1.0, 2.0, 3.0],
+                    "Values": [10.0, 20.0, 30.0],
+                    "ErrorBars": {
+                        "Y": {
+                            "Mode": "percent",
+                            "Value": 5.0,
+                            "Format": {
+                                "Line": {
+                                    "ForeColor": {"RGB": 0x00FF00},
+                                    "Weight": 2.0,
+                                }
+                            },
+                        }
+                    },
+                },
+                "plain_s": {
+                    "Name": "Plain Series",
+                    "ChartType": "xlXYScatterLines",
+                    "XValues": [1.0, 2.0, 3.0],
+                    "Values": [5.0, 6.0, 7.0],
+                },
+            },
+        }
+        chart = ExcelChartMapper().map(raw_payload)
+        by_key = {s.key: s for s in chart.series}
+
+        s_b = by_key["bounds_s"]
+        self.assertTrue(s_b.y_error_bars.visible)
+        self.assertEqual(s_b.y_error_bars.mode, "bounds")
+        self.assertEqual(s_b.y_error_bars.include, "both")
+        self.assertEqual(s_b.y_error_bars.plus_values[:2], [11.5, 22.0])
+        self.assertTrue(math.isnan(s_b.y_error_bars.plus_values[2]))
+        self.assertEqual(s_b.y_error_bars.minus_values, [8.5, 19.0, 27.5])
+        self.assertFalse(s_b.y_error_bars.cap_visible)
+        self.assertEqual(s_b.y_error_bars.color, "#ef4444")
+        self.assertAlmostEqual(s_b.y_error_bars.line_width, 1.5)
+
+        self.assertTrue(s_b.x_error_bars.visible)
+        self.assertEqual(s_b.x_error_bars.mode, "delta")
+        self.assertEqual(s_b.x_error_bars.include, "plus")
+        self.assertEqual(s_b.x_error_bars.plus_values, [0.2, 0.3, 0.4])
+        self.assertEqual(s_b.x_error_bars.minus_values, [])
+        self.assertFalse(s_b.x_error_bars.cap_visible)
+
+        s_p = by_key["pct_s"]
+        self.assertTrue(s_p.y_error_bars.visible)
+        self.assertEqual(s_p.y_error_bars.mode, "percent")
+        self.assertAlmostEqual(s_p.y_error_bars.fixed_value, 5.0)
+        self.assertEqual(s_p.y_error_bars.color, "#00ff00")
+        self.assertAlmostEqual(s_p.y_error_bars.line_width, 2.0)
+
+        s_plain = by_key["plain_s"]
+        self.assertFalse(s_plain.y_error_bars.visible)
+        self.assertFalse(s_plain.x_error_bars.visible)
+
+        # Strict JSON round-trip (allow_nan=False verifies NaN -> None sanitization)
+        state = chart_to_app_state(chart)
+        encoded = json.dumps(state, allow_nan=False)
+        restored = chart_from_app_state(json.loads(encoded))
+        r_b = {s.key: s for s in restored.series}["bounds_s"]
+        self.assertTrue(r_b.y_error_bars.visible)
+        self.assertEqual(r_b.y_error_bars.mode, "bounds")
+        self.assertTrue(math.isnan(r_b.y_error_bars.plus_values[2]))
+        self.assertEqual(r_b.y_error_bars.minus_values, [8.5, 19.0, 27.5])
+        self.assertEqual(r_b.x_error_bars.include, "plus")
+
+        # Legacy state without y_error_bars / x_error_bars defaults cleanly
+        legacy_state = json.loads(encoded)
+        for item in legacy_state["Chart"]["series"]:
+            item.pop("y_error_bars", None)
+            item.pop("x_error_bars", None)
+        legacy_chart = chart_from_app_state(legacy_state)
+        self.assertFalse(legacy_chart.series[0].y_error_bars.visible)
+        self.assertFalse(legacy_chart.series[0].x_error_bars.visible)
+
+    def test_error_bars_rendering_and_auto_extents(self) -> None:
+        ensure_qapp()
+        canvas = ChartCanvas()
+
+        # 1) Line/scatter: fixed, percent, delta (symmetric + null skip), bounds (clamped + include=plus)
+        s_fixed = SeriesData(
+            key="s_fixed",
+            name="Fixed",
+            chart_type="xlXYScatterLines",
+            render_kind="line",
+            x_values=[1.0, 2.0, 3.0],
+            y_values=[10.0, 20.0, 30.0],
+            y_error_bars=ErrorBarSettings(visible=True, mode="fixed", fixed_value=15.0, cap_size=4.0),
+        )
+        s_bounds = SeriesData(
+            key="s_bounds",
+            name="Bounds",
+            chart_type="xlXYScatterLines",
+            render_kind="scatter",
+            x_values=[1.0, 2.0, 3.0],
+            y_values=[10.0, 20.0, 30.0],
+            y_error_bars=ErrorBarSettings(
+                visible=True,
+                mode="bounds",
+                include="plus",
+                plus_values=[5.0, 50.0, float("nan")],  # pt0 reversed -> clamped 0; pt1 -> +30; pt2 -> NaN
+                minus_values=[0.0, 0.0, 0.0],
+                cap_visible=True,
+            ),
+            x_error_bars=ErrorBarSettings(
+                visible=True,
+                mode="delta",
+                plus_values=[2.5, float("nan"), 1.0],  # symmetric fallback
+                minus_values=[],
+                cap_visible=True,
+            ),
+        )
+        chart = ChartModel(
+            chart_type="scatter",
+            x_mode="value",
+            coordinate_mode="xy",
+            series=[s_fixed, s_bounds],
+        )
+        chart.data.hidden_points[s_fixed.point_ids[0]] = "outlier"  # hide first point of s_fixed
+        canvas.plot_chart(chart)
+
+        y_lim = canvas.axes.get_ylim()
+        x_lim = canvas.axes.get_xlim()
+        # s_bounds reaches y=50 (30+20) and s_fixed pt1 reaches y=5 (20-15)
+        self.assertGreaterEqual(y_lim[1], 50.0)
+        self.assertLessEqual(y_lim[0], 5.0)
+        # s_bounds x_error pt0 reaches x=-1.5 (1-2.5) and pt2 reaches x=4.0 (3+1.0)
+        self.assertLessEqual(x_lim[0], -1.5)
+        self.assertGreaterEqual(x_lim[1], 4.0)
+
+        all_gids = {a.get_gid() for a in (*canvas.axes.lines, *canvas.axes.collections) if a.get_gid()}
+        self.assertIn("error_bar_y_s_fixed", all_gids)
+        self.assertIn("error_bar_y_s_bounds", all_gids)
+        self.assertIn("error_bar_x_s_bounds", all_gids)
+
+        # Verify zero-side capline suppression for include="plus" on s_bounds
+        bound_caps = [ln for ln in canvas.axes.lines if ln.get_gid() == "error_bar_y_s_bounds"]
+        self.assertEqual(len(bound_caps), 2)
+        low_cap_y = np.asarray(bound_caps[0].get_ydata(), dtype=float)
+        high_cap_y = np.asarray(bound_caps[1].get_ydata(), dtype=float)
+        self.assertTrue(np.all(np.isnan(low_cap_y)))
+        self.assertTrue(np.any(np.isclose(high_cap_y, 50.0)))
+
+        # Verify hidden point skipped on s_fixed (only pts 1 & 2 -> x=2, 3)
+        fixed_caps = [ln for ln in canvas.axes.lines if ln.get_gid() == "error_bar_y_s_fixed"]
+        self.assertEqual(len(fixed_caps), 2)
+        self.assertEqual(list(np.asarray(fixed_caps[0].get_xdata(), dtype=float)), [2.0, 3.0])
+
+        # Verify percent & delta math via _resolve_error_deltas
+        pct_res = ChartCanvas._resolve_error_deltas(
+            ErrorBarSettings(visible=True, mode="percent", fixed_value=10.0),
+            [10.0, 20.0],
+            [0, 1],
+        )
+        self.assertEqual(pct_res, ([1.0, 2.0], [1.0, 2.0]))
+        delta_res = ChartCanvas._resolve_error_deltas(
+            ErrorBarSettings(visible=True, mode="delta", plus_values=[1.5, float("nan")], minus_values=[]),
+            [10.0, 20.0],
+            [0, 1],
+        )
+        self.assertEqual(delta_res, ([1.5, 0.0], [1.5, 0.0]))
+
+        # 2) Horizontal bar chart: y_error_bars maps to X orientation and expands X extent
+        bar_series = SeriesData(
+            key="b1",
+            name="Bar 1",
+            chart_type="xlBarClustered",
+            render_kind="bar",
+            x_values=["A", "B", "C"],
+            y_values=[10.0, 20.0, 15.0],
+            y_error_bars=ErrorBarSettings(visible=True, mode="fixed", fixed_value=12.0),
+        )
+        bar_chart = ChartModel(
+            chart_type="bar",
+            x_mode="category",
+            coordinate_mode="category_y",
+            series=[bar_series],
+        )
+        canvas.plot_chart(bar_chart)
+        self.assertGreaterEqual(canvas.axes.get_xlim()[1], 32.0)
+        bar_gids = {a.get_gid() for a in (*canvas.axes.lines, *canvas.axes.collections) if a.get_gid()}
+        self.assertIn("error_bar_y_b1", bar_gids)
+
+        # 3) Stacked column chart: error bars anchor at stacked tip and expand Y extent
+        sc1 = SeriesData(
+            key="sc1",
+            name="S1",
+            chart_type="xlColumnStacked",
+            render_kind="column",
+            x_values=["Q1", "Q2"],
+            y_values=[10.0, 20.0],
+        )
+        sc2 = SeriesData(
+            key="sc2",
+            name="S2",
+            chart_type="xlColumnStacked",
+            render_kind="column",
+            x_values=["Q1", "Q2"],
+            y_values=[15.0, 10.0],
+            y_error_bars=ErrorBarSettings(visible=True, mode="fixed", fixed_value=8.0),
+        )
+        stacked_chart = ChartModel(
+            chart_type="column",
+            bar_placement="stacked",
+            x_mode="category",
+            coordinate_mode="category_x",
+            series=[sc1, sc2],
+        )
+        canvas.plot_chart(stacked_chart)
+        # Q2 tip is 20+10=30, +8 error = 38
+        self.assertGreaterEqual(canvas.axes.get_ylim()[1], 38.0)
+        sc_caps = [ln for ln in canvas.axes.lines if ln.get_gid() == "error_bar_y_sc2"]
+        self.assertEqual(len(sc_caps), 2)
+        self.assertTrue(np.allclose(np.asarray(sc_caps[1].get_ydata(), dtype=float), [33.0, 38.0]))
+
+    def test_error_bars_series_detail_dialog_ui_and_undo_redo(self) -> None:
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                dlg = window.series_detail_dialog
+                window.open_series_detail_dialog()
+                app.processEvents()
+
+                # Collapsible error bar card starts collapsed
+                self.assertFalse(dlg.error_bar_card._header_btn.isChecked())
+                dlg.error_bar_card._header_btn.setChecked(True)
+                app.processEvents()
+
+                s0 = doc.chart.series[0]
+                dlg.select_series(s0.key)
+                app.processEvents()
+
+                # Switch fixed -> percent -> delta -> bounds
+                dlg.err_vis_check.setChecked(True)
+                dlg.err_fixed_spin.setValue(4.0)
+                app.processEvents()
+                self.assertTrue(s0.y_error_bars.visible)
+                self.assertEqual(s0.y_error_bars.mode, "fixed")
+                self.assertAlmostEqual(s0.y_error_bars.fixed_value, 4.0)
+
+                dlg.err_mode_combo.setCurrentIndex(dlg.err_mode_combo.findData("percent"))
+                app.processEvents()
+                self.assertEqual(s0.y_error_bars.mode, "percent")
+                self.assertEqual(dlg.err_fixed_label.text(), "比率 (%)")
+
+                dlg.err_mode_combo.setCurrentIndex(dlg.err_mode_combo.findData("delta"))
+                app.processEvents()
+                self.assertTrue(dlg.apply_error_bar_paste_text("1.5\n2.5\n3.5"))
+                self.assertEqual(s0.y_error_bars.plus_values, [1.5, 2.5, 3.5])
+                self.assertEqual(s0.y_error_bars.minus_values, [])
+
+                dlg.err_mode_combo.setCurrentIndex(dlg.err_mode_combo.findData("bounds"))
+                app.processEvents()
+                self.assertEqual(dlg.err_plus_label.text(), "上限 (Max)")
+                self.assertEqual(dlg.err_minus_label.text(), "下限 (Min)")
+                self.assertTrue(dlg.apply_error_bar_paste_text("8.0\t12.0\n18.0\t22.0"))
+                self.assertEqual(s0.y_error_bars.minus_values, [8.0, 18.0])
+                self.assertEqual(s0.y_error_bars.plus_values, [12.0, 22.0])
+
+                # Toggle custom color & cap off
+                dlg.err_same_color_check.setChecked(False)
+                dlg.err_color_btn.set_color("#dc2626")
+                dlg.err_color_btn.color_changed.emit("#dc2626")
+                dlg.err_cap_check.setChecked(False)
+                app.processEvents()
+                self.assertEqual(s0.y_error_bars.color, "#dc2626")
+                self.assertFalse(s0.y_error_bars.cap_visible)
+
+                # Switch to X error bars and set fixed value
+                dlg.err_axis_seg.set_current("x")
+                dlg._on_error_axis_changed("x")
+                dlg.err_vis_check.setChecked(True)
+                dlg.err_fixed_spin.setValue(0.5)
+                window._flush_pending_redraw()
+                self.assertTrue(s0.x_error_bars.visible)
+
+                # Undo / Redo works on error bar edits
+                window.undo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.series[0].x_error_bars.fixed_value, 0.0)
+                window.redo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.series[0].x_error_bars.fixed_value, 0.5)
             finally:
                 window.close()
                 window.deleteLater()

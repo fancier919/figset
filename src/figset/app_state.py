@@ -14,6 +14,7 @@ from .models import (
     AxisSettings,
     ChartModel,
     DataSettings,
+    ErrorBarSettings,
     ExternalSvgShape,
     LegendTableCell,
     LegendTableSettings,
@@ -202,8 +203,13 @@ def chart_to_app_state(
             },
             "series": [
                 {
-                    **dataclass_to_dict(series, exclude={"raw"}),
+                    **dataclass_to_dict(
+                        series,
+                        exclude={"raw", "y_error_bars", "x_error_bars"},
+                    ),
                     "y_values": [value if math.isfinite(value) else None for value in series.y_values],
+                    "y_error_bars": error_bar_to_dict(series.y_error_bars),
+                    "x_error_bars": error_bar_to_dict(series.x_error_bars),
                 }
                 for series in chart.series
             ],
@@ -241,6 +247,31 @@ def optional_dataclass_to_dict(value: object | None) -> dict[str, Any] | None:
     if value is None:
         return None
     return dataclass_to_dict(value)
+
+
+def error_bar_to_dict(settings: ErrorBarSettings) -> dict[str, Any]:
+    """Return a JSON-ready mapping for error bar settings."""
+
+    data = dataclass_to_dict(settings)
+    data["plus_values"] = [
+        value if isinstance(value, (int, float)) and math.isfinite(value) else None
+        for value in settings.plus_values
+    ]
+    data["minus_values"] = [
+        value if isinstance(value, (int, float)) and math.isfinite(value) else None
+        for value in settings.minus_values
+    ]
+    return data
+
+
+def error_bar_from_mapping(data: Any) -> ErrorBarSettings:
+    """Return error bar settings from serialized application state."""
+
+    if isinstance(data, ErrorBarSettings):
+        return deepcopy(data)
+    if not isinstance(data, dict):
+        return ErrorBarSettings()
+    return dataclass_from_mapping(ErrorBarSettings, data)
 
 
 def legend_table_to_dict(table: LegendTableSettings) -> dict[str, Any]:
@@ -472,6 +503,8 @@ def series_from_mapping(data: dict[str, Any]) -> SeriesData:
         name=str(data.get("name") or data.get("key") or "series"),
         chart_type=chart_type,
         render_kind=str(data.get("render_kind") or "line"),
+        y_error_bars=error_bar_from_mapping(data.get("y_error_bars")),
+        x_error_bars=error_bar_from_mapping(data.get("x_error_bars")),
     )
 
 

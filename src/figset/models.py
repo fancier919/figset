@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 from typing import Any, ClassVar, Literal
 
 
@@ -33,6 +34,65 @@ CoordinateTarget = Literal["chart", "plot"]
 AnnotationKind = Literal["text", "callout", "hline", "vline", "rect", "ellipse"]
 AnnotationCoordSystem = Literal["data", "axes"]
 MplPostCommandErrorPolicy = Literal["continue", "stop"]
+ErrorBarMode = Literal["fixed", "percent", "delta", "bounds"]
+ErrorBarInclude = Literal["both", "plus", "minus"]
+
+
+def _coerce_error_float_list(values: Any) -> list[float]:
+    if not isinstance(values, list):
+        return []
+    result: list[float] = []
+    for item in values:
+        if item is None or isinstance(item, bool):
+            result.append(float("nan"))
+            continue
+        try:
+            result.append(float(item))
+        except (TypeError, ValueError):
+            result.append(float("nan"))
+    return result
+
+
+@dataclass(slots=True)
+class ErrorBarSettings:
+    """Error bar configuration for one axis direction of a series."""
+
+    visible: bool = False
+    mode: ErrorBarMode = "fixed"
+    include: ErrorBarInclude = "both"
+    fixed_value: float = 0.0
+    plus_values: list[float] = field(default_factory=list)
+    minus_values: list[float] = field(default_factory=list)
+    color: str = ""
+    line_width: float = 1.0
+    cap_size: float = 3.0
+    cap_visible: bool = True
+
+    def __post_init__(self) -> None:
+        self.visible = bool(self.visible)
+        if self.mode not in {"fixed", "percent", "delta", "bounds"}:
+            self.mode = "fixed"
+        if self.include not in {"both", "plus", "minus"}:
+            self.include = "both"
+        try:
+            fixed = float(self.fixed_value)
+            self.fixed_value = max(0.0, fixed) if math.isfinite(fixed) else 0.0
+        except (TypeError, ValueError):
+            self.fixed_value = 0.0
+        self.plus_values = _coerce_error_float_list(self.plus_values)
+        self.minus_values = _coerce_error_float_list(self.minus_values)
+        self.color = str(self.color or "").strip()
+        try:
+            lw = float(self.line_width)
+            self.line_width = max(0.2, lw) if math.isfinite(lw) else 1.0
+        except (TypeError, ValueError):
+            self.line_width = 1.0
+        try:
+            cs = float(self.cap_size)
+            self.cap_size = max(0.0, cs) if math.isfinite(cs) else 3.0
+        except (TypeError, ValueError):
+            self.cap_size = 3.0
+        self.cap_visible = bool(self.cap_visible)
 
 
 @dataclass(slots=True)
@@ -313,12 +373,22 @@ class SeriesData:
     raw: dict[str, Any] = field(default_factory=dict)
     point_ids: list[str] = field(default_factory=list)
     type_override: bool = False
+    y_error_bars: ErrorBarSettings = field(default_factory=ErrorBarSettings)
+    x_error_bars: ErrorBarSettings = field(default_factory=ErrorBarSettings)
 
     def __post_init__(self) -> None:
         """Assign durable IDs before any view filtering or reordering."""
 
         self.y_values = [float("nan") if value is None else value for value in self.y_values]
         self.bar_group = max(1, min(8, int(self.bar_group)))
+        valid_error_fields = set(ErrorBarSettings.__dataclass_fields__.keys())
+        for attr in ("y_error_bars", "x_error_bars"):
+            raw_err = getattr(self, attr)
+            if raw_err is None:
+                setattr(self, attr, ErrorBarSettings())
+            elif isinstance(raw_err, dict):
+                filtered = {k: v for k, v in raw_err.items() if k in valid_error_fields}
+                setattr(self, attr, ErrorBarSettings(**filtered))
 
         count = min(len(self.x_values), len(self.y_values))
         if len(self.point_ids) == count and len(set(self.point_ids)) == count:
