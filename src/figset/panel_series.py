@@ -52,6 +52,17 @@ LABEL_POSITION_ITEMS: tuple[tuple[str, str], ...] = (
     ("左", "left"),
 )
 
+BAR_HATCH_ITEMS: tuple[tuple[str, str], ...] = (
+    ("なし", ""),
+    ("斜線 (///)", "///"),
+    ("逆斜線 (\\\\\\)", "\\\\\\"),
+    ("格子 (xxx)", "xxx"),
+    ("縦線 (|||)", "|||"),
+    ("横線 (---)", "---"),
+    ("ドット (...)", "..."),
+    ("丸 (ooo)", "ooo"),
+)
+
 ERROR_BAR_MODE_ITEMS: tuple[tuple[str, str], ...] = (
     ("固定値 (±)", "fixed"),
     ("比率 (%)", "percent"),
@@ -203,7 +214,24 @@ class SeriesPanel(QWidget):
             label_width=44,
         )
 
-        # Bar border controls (enabled for column/bar series)
+        # Bar fill / hatch pattern & border controls (enabled for column/bar series)
+        self.bar_fill_color_btn = ColorSwatchButton("#2563EB")
+        self.bar_fill_color_btn.color_changed.connect(self._on_line_color_picked)
+        self.bar_hatch_combo = NoWheelComboBox()
+        for label, val in BAR_HATCH_ITEMS:
+            self.bar_hatch_combo.addItem(label, val)
+        self.bar_hatch_combo.currentIndexChanged.connect(self._on_bar_hatch_changed)
+        self.bar_hatch_color_btn = ColorSwatchButton("#1E293B")
+        self.bar_hatch_color_btn.color_changed.connect(self._on_bar_hatch_color_picked)
+        prop_card.add_row(
+            "棒の塗",
+            self.bar_fill_color_btn,
+            QLabel("柄"),
+            self.bar_hatch_combo,
+            self.bar_hatch_color_btn,
+            label_width=44,
+        )
+
         self.bar_edge_vis_check = QCheckBox("表示")
         self.bar_edge_color_btn = ColorSwatchButton("#1E293B")
         self.bar_edge_width_spin = NoWheelDoubleSpinBox()
@@ -383,16 +411,30 @@ class SeriesPanel(QWidget):
             self.line_width_spin.setValue(float(series.line_width))
 
             is_bar_series = kind in {"column", "bar"}
+            self.bar_fill_color_btn.set_color(line_col)
+            h_idx = self.bar_hatch_combo.findData(series.bar_hatch)
+            self.bar_hatch_combo.setCurrentIndex(max(h_idx, 0))
+            self.bar_hatch_color_btn.set_color(series.bar_hatch_color)
+            self.bar_fill_color_btn.setEnabled(is_bar_series)
+            self.bar_hatch_combo.setEnabled(is_bar_series)
+            self.bar_hatch_color_btn.setEnabled(is_bar_series)
             self.bar_edge_vis_check.setChecked(bool(series.bar_edge_visible))
             self.bar_edge_color_btn.set_color(series.bar_edge_color)
             self.bar_edge_width_spin.setValue(float(series.bar_edge_width))
             self.bar_edge_vis_check.setEnabled(is_bar_series)
             self.bar_edge_color_btn.setEnabled(is_bar_series)
             self.bar_edge_width_spin.setEnabled(is_bar_series and bool(series.bar_edge_visible))
-            bar_edge_tip = "" if is_bar_series else "棒グラフ（縦棒・横棒）系列のときに設定できます"
-            self.bar_edge_vis_check.setToolTip(bar_edge_tip)
-            self.bar_edge_color_btn.setToolTip(bar_edge_tip)
-            self.bar_edge_width_spin.setToolTip(bar_edge_tip)
+            bar_tip = "" if is_bar_series else "棒グラフ（縦棒・横棒）系列のときに設定できます"
+            self.bar_fill_color_btn.setToolTip(bar_tip)
+            self.bar_hatch_combo.setToolTip(bar_tip)
+            self.bar_hatch_color_btn.setToolTip(
+                "パターン（柄）の線色" if is_bar_series else bar_tip
+            )
+            self.bar_edge_vis_check.setToolTip(bar_tip)
+            self.bar_edge_color_btn.setToolTip(
+                "棒の枠線色" if is_bar_series else bar_tip
+            )
+            self.bar_edge_width_spin.setToolTip(bar_tip)
 
             fill_col = series.marker_fill_color or line_col
             edge_col = series.marker_line_color or line_col
@@ -536,6 +578,24 @@ class SeriesPanel(QWidget):
                 self._syncing = False
         s.line_width = line_width
         self.chart_edited.emit("線スタイルを変更")
+
+    def _on_bar_hatch_changed(self) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.bar_hatch = str(self.bar_hatch_combo.currentData() or "")
+        self.chart_edited.emit("棒のパターンを変更")
+
+    def _on_bar_hatch_color_picked(self, color: str) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.bar_hatch_color = color
+        self.chart_edited.emit("棒のパターン色を変更")
 
     def _on_bar_edge_color_picked(self, color: str) -> None:
         if self._syncing:

@@ -44,7 +44,10 @@ from .data_view import (
     strip_category_prefix_from_group,
 )
 from .models import ChartModel, SeriesData
+from .panel_series import BAR_HATCH_ITEMS
+from .series_types import effective_render_kind
 from .widgets import (
+    ColorSwatchButton,
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
     NoWheelSpinBox,
@@ -301,6 +304,53 @@ class DataPointsDialog(QDialog):
         )
         bottom_layout.addWidget(self.cat_label_card)
 
+        # Per-bar color & hatch pattern override card (shown when chart has bar/column series)
+        self.bar_point_card = SectionCard(
+            "個別の棒の色・パターン",
+            collapsible=True,
+            collapsed=True,
+        )
+        self.bar_pt_color_btn = ColorSwatchButton("#EF4444")
+        self.bar_pt_color_btn.color_changed.connect(lambda _c: self._on_apply_bar_point_color())
+        self.bar_pt_apply_color_btn = QPushButton("選択棒に適用")
+        self.bar_pt_apply_color_btn.setObjectName("subtleChip")
+        self.bar_pt_apply_color_btn.clicked.connect(self._on_apply_bar_point_color)
+        self.bar_pt_reset_btn = QPushButton("既定に戻す")
+        self.bar_pt_reset_btn.setObjectName("subtleChip")
+        self.bar_pt_reset_btn.clicked.connect(self._on_reset_bar_point_style)
+        self.bar_point_card.add_row(
+            "塗り色",
+            self.bar_pt_color_btn,
+            self.bar_pt_apply_color_btn,
+            self.bar_pt_reset_btn,
+            label_width=56,
+        )
+
+        self.bar_pt_hatch_combo = NoWheelComboBox()
+        self.bar_pt_hatch_combo.addItem("系列既定", "__inherit__")
+        for label, val in BAR_HATCH_ITEMS:
+            self.bar_pt_hatch_combo.addItem(label, val)
+        self.bar_pt_hatch_color_btn = ColorSwatchButton("#1E293B")
+        self.bar_pt_hatch_color_btn.setToolTip("個別のパターン色")
+        self.bar_pt_hatch_color_btn.color_changed.connect(
+            lambda _c: self._on_apply_bar_point_hatch_color()
+        )
+        self.bar_pt_apply_hatch_btn = QPushButton("選択棒に適用")
+        self.bar_pt_apply_hatch_btn.setObjectName("subtleChip")
+        self.bar_pt_apply_hatch_btn.clicked.connect(self._on_apply_bar_point_hatch)
+        self.bar_point_card.add_row(
+            "パターン",
+            self.bar_pt_hatch_combo,
+            self.bar_pt_hatch_color_btn,
+            self.bar_pt_apply_hatch_btn,
+            label_width=56,
+        )
+
+        bar_pt_hint = QLabel("図上の棒をクリック（Ctrlで複数）または表で選択して適用")
+        bar_pt_hint.setObjectName("mutedHint")
+        self.bar_point_card.add_widget(bar_pt_hint)
+        bottom_layout.addWidget(self.bar_point_card)
+
         # Canvas interaction & gap connection options (collapsed by default for table room)
         self.opt_card = SectionCard("図上操作・欠損点の接続", collapsible=True, collapsed=True)
         self.pick_mode_check = QCheckBox("図上クリックで点を選択")
@@ -434,9 +484,13 @@ class DataPointsDialog(QDialog):
                 self.hidden_count_pill.setText(f"非表示: {hidden_pts}点")
 
             is_category = chart.x_mode == "category"
+            has_bar_series = any(
+                effective_render_kind(chart, s) in {"column", "bar"} for s in chart.series
+            )
             self.compact_categories_btn.setVisible(is_category)
             self.cat_group_card.setVisible(is_category)
             self.cat_label_card.setVisible(is_category)
+            self.bar_point_card.setVisible(has_bar_series)
             self.search_edit.setPlaceholderText(
                 "カテゴリ・値で絞り込み" if is_category else "X値・状態で絞り込み"
             )
@@ -642,6 +696,8 @@ class DataPointsDialog(QDialog):
                 )
                 if cat_hidden or series.is_filtered or is_hidden or not math.isfinite(y_val):
                     item.setForeground(muted)
+                elif point_id in series.bar_point_colors:
+                    item.setIcon(QIcon(color_dot_pixmap(series.bar_point_colors[point_id])))
                 self.table.setItem(row, col, item)
                 if point_id in selected:
                     item.setSelected(True)
@@ -813,6 +869,17 @@ class DataPointsDialog(QDialog):
             self.cat_group_apply_btn.setEnabled(False)
             self.cat_group_clear_btn.setEnabled(False)
             self.reset_cat_labels_btn.setEnabled(False)
+
+        bar_targets = self.selected_bar_point_targets()
+        has_any_bar_override = has_chart and any(
+            bool(s.bar_point_colors)
+            or bool(s.bar_point_hatches)
+            or bool(s.bar_point_hatch_colors)
+            for s in self._chart.series
+        )
+        self.bar_pt_apply_color_btn.setEnabled(bool(bar_targets))
+        self.bar_pt_apply_hatch_btn.setEnabled(bool(bar_targets))
+        self.bar_pt_reset_btn.setEnabled(bool(bar_targets) or has_any_bar_override)
 
         single_hidden_id = (
             ids[0]
@@ -1058,6 +1125,98 @@ class DataPointsDialog(QDialog):
             return
         set_category_display_labels(self._chart, self._group, {idx: None for idx in targets})
         self.chart_edited.emit("カテゴリ表示名を元に戻す")
+
+    def selected_bar_point_targets(self) -> list[tuple[SeriesData, str]]:
+        """Return (series, point_id) targets for selected bar/column points or rows."""
+        if self._chart is None:
+            return []
+        pid_to_series: dict[str, SeriesData] = {}
+        for s in self._chart.series:
+            if effective_render_kind(self._chart, s) in {"column", "bar"}:
+                for pid in s.point_ids:
+                    pid_to_series[pid] = s
+        targets: list[tuple[SeriesData, str]] = []
+        seen: set[str] = set()
+        for pid in self.selected_ids():
+            series = pid_to_series.get(pid)
+            if series is not None and pid not in seen:
+                seen.add(pid)
+                targets.append((series, pid))
+        if targets:
+            return targets
+        if self._chart.x_mode == "category":
+            bar_series = [
+                s for s in category_series(self._chart, self._group)
+                if effective_render_kind(self._chart, s) in {"column", "bar"}
+            ]
+            for row in self.selected_category_rows():
+                if not (0 <= row < len(self._row_categories)):
+                    continue
+                cat_idx = self._row_categories[row]
+                for s in bar_series:
+                    if cat_idx < len(s.point_ids):
+                        pid = s.point_ids[cat_idx]
+                        if pid not in seen:
+                            seen.add(pid)
+                            targets.append((s, pid))
+        return targets
+
+    def _on_apply_bar_point_color(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        targets = self.selected_bar_point_targets()
+        if not targets:
+            return
+        color = self.bar_pt_color_btn.color()
+        for series, pid in targets:
+            series.bar_point_colors[pid] = color
+        self.chart_edited.emit("個別の棒の色を変更")
+
+    def _on_apply_bar_point_hatch(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        targets = self.selected_bar_point_targets()
+        if not targets:
+            return
+        hatch_val = self.bar_pt_hatch_combo.currentData()
+        hatch_color = self.bar_pt_hatch_color_btn.color()
+        for series, pid in targets:
+            if hatch_val == "__inherit__":
+                series.bar_point_hatches.pop(pid, None)
+                series.bar_point_hatch_colors.pop(pid, None)
+            else:
+                hatch_str = str(hatch_val or "")
+                series.bar_point_hatches[pid] = hatch_str
+                if hatch_str:
+                    series.bar_point_hatch_colors[pid] = hatch_color
+        self.chart_edited.emit("個別の棒のパターンを変更")
+
+    def _on_apply_bar_point_hatch_color(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        targets = self.selected_bar_point_targets()
+        if not targets:
+            return
+        hatch_color = self.bar_pt_hatch_color_btn.color()
+        for series, pid in targets:
+            series.bar_point_hatch_colors[pid] = hatch_color
+        self.chart_edited.emit("個別の棒のパターン色を変更")
+
+    def _on_reset_bar_point_style(self) -> None:
+        if self._chart is None:
+            return
+        targets = self.selected_bar_point_targets()
+        if targets:
+            for series, pid in targets:
+                series.bar_point_colors.pop(pid, None)
+                series.bar_point_hatches.pop(pid, None)
+                series.bar_point_hatch_colors.pop(pid, None)
+        else:
+            for series in self._chart.series:
+                series.bar_point_colors.clear()
+                series.bar_point_hatches.clear()
+                series.bar_point_hatch_colors.clear()
+        self.chart_edited.emit("個別の棒の色・パターンをリセット")
 
     def _on_category_group_options_changed(self) -> None:
         if self._syncing or self._chart is None:

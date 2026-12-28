@@ -373,6 +373,11 @@ class SeriesData:
     bar_edge_visible: bool = False
     bar_edge_color: str = "#1e293b"
     bar_edge_width: float = 1.0
+    bar_hatch: str = ""
+    bar_hatch_color: str = "#1e293b"
+    bar_point_colors: dict[str, str] = field(default_factory=dict)
+    bar_point_hatches: dict[str, str] = field(default_factory=dict)
+    bar_point_hatch_colors: dict[str, str] = field(default_factory=dict)
     layer: SeriesLayer = "normal"
     data_labels_visible: bool = False
     data_label_content: DataLabelContent = "y"
@@ -402,6 +407,32 @@ class SeriesData:
             self.bar_edge_width = max(0.2, bew) if math.isfinite(bew) else 1.0
         except (TypeError, ValueError):
             self.bar_edge_width = 1.0
+        self.bar_hatch = str(self.bar_hatch or "").strip()
+        self.bar_hatch_color = str(self.bar_hatch_color or "#1e293b").strip() or "#1e293b"
+        if isinstance(self.bar_point_colors, dict):
+            self.bar_point_colors = {
+                str(k): str(v).strip()
+                for k, v in self.bar_point_colors.items()
+                if str(k) and str(v or "").strip()
+            }
+        else:
+            self.bar_point_colors = {}
+        if isinstance(self.bar_point_hatches, dict):
+            self.bar_point_hatches = {
+                str(k): str(v or "").strip()
+                for k, v in self.bar_point_hatches.items()
+                if str(k)
+            }
+        else:
+            self.bar_point_hatches = {}
+        if isinstance(self.bar_point_hatch_colors, dict):
+            self.bar_point_hatch_colors = {
+                str(k): str(v).strip()
+                for k, v in self.bar_point_hatch_colors.items()
+                if str(k) and str(v or "").strip()
+            }
+        else:
+            self.bar_point_hatch_colors = {}
         valid_error_fields = set(ErrorBarSettings.__dataclass_fields__.keys())
         for attr in ("y_error_bars", "x_error_bars"):
             raw_err = getattr(self, attr)

@@ -4166,5 +4166,193 @@ def create_plugin():
                 app.processEvents()
 
 
+    def test_bar_hatch_and_per_bar_color_pattern_overrides(self) -> None:
+        from matplotlib.colors import to_rgba
+        from figset.data_view import set_category_group_ids
+
+        ensure_qapp()
+        canvas = ChartCanvas()
+
+        s = SeriesData(
+            key="b1",
+            name="Bar",
+            chart_type="xlColumnClustered",
+            render_kind="column",
+            x_values=["A", "B", "C", "D"],
+            y_values=[10.0, 20.0, 15.0, 25.0],
+            color="#3b82f6",
+            color_source="manual",
+            bar_edge_visible=True,
+            bar_edge_color="#000000",
+            bar_edge_width=1.5,
+            bar_hatch="///",
+            bar_hatch_color="#ffffff",
+        )
+        s.bar_point_colors[s.point_ids[1]] = "#ef4444"
+        s.bar_point_hatches[s.point_ids[1]] = "xxx"
+        s.bar_point_hatch_colors[s.point_ids[1]] = "#facc15"
+        s.bar_point_hatches[s.point_ids[2]] = ""  # explicit no hatch
+
+        chart = ChartModel(
+            chart_type="column",
+            x_mode="category",
+            coordinate_mode="category_x",
+            series=[s],
+        )
+
+        # 1) Column render: independent edge color, series hatch color, per-bar color/hatch/hatchcolor
+        canvas.plot_chart(chart)
+        bars = sorted(canvas.axes.patches, key=lambda p: p.get_x())
+        self.assertEqual(len(bars), 4)
+        self.assertEqual(bars[0].get_hatch(), "///")
+        self.assertAlmostEqual(float(bars[0].get_linewidth()), 1.5)
+        self.assertTrue(np.allclose(bars[0].get_edgecolor(), to_rgba("#000000"), atol=1e-3))
+        if hasattr(bars[0], "get_hatchcolor"):
+            self.assertTrue(np.allclose(bars[0].get_hatchcolor(), to_rgba("#ffffff"), atol=1e-3))
+
+        self.assertTrue(np.allclose(bars[1].get_facecolor(), to_rgba("#ef4444"), atol=1e-3))
+        self.assertEqual(bars[1].get_hatch(), "xxx")
+        if hasattr(bars[1], "get_hatchcolor"):
+            self.assertTrue(np.allclose(bars[1].get_hatchcolor(), to_rgba("#facc15"), atol=1e-3))
+
+        self.assertIsNone(bars[2].get_hatch())
+        self.assertEqual(bars[3].get_hatch(), "///")
+
+        # 2) Durability across category group reordering: B(1), D(3) -> G1; A(0), C(2) -> G2
+        set_category_group_ids(chart, "xlPrimary", {1: 1, 3: 1, 0: 2, 2: 2})
+        canvas.plot_chart(chart)
+        bars_reordered = sorted(canvas.axes.patches, key=lambda p: p.get_x())
+        self.assertTrue(np.allclose(bars_reordered[0].get_facecolor(), to_rgba("#ef4444"), atol=1e-3))
+        self.assertEqual(bars_reordered[0].get_hatch(), "xxx")
+        if hasattr(bars_reordered[0], "get_hatchcolor"):
+            self.assertTrue(
+                np.allclose(bars_reordered[0].get_hatchcolor(), to_rgba("#facc15"), atol=1e-3)
+            )
+        self.assertEqual(bars_reordered[1].get_hatch(), "///")
+        self.assertIsNone(bars_reordered[3].get_hatch())
+
+        # 3) Horizontal bar & borderless hatch color support
+        s.bar_edge_visible = False
+        chart.chart_type = "bar"
+        chart.coordinate_mode = "category_y"
+        s.chart_type = "xlBarClustered"
+        s.render_kind = "bar"
+        canvas.plot_chart(chart)
+        hbars = sorted(canvas.axes.patches, key=lambda p: p.get_y())
+        self.assertTrue(np.allclose(hbars[0].get_facecolor(), to_rgba("#ef4444"), atol=1e-3))
+        self.assertEqual(hbars[0].get_hatch(), "xxx")
+        if hasattr(hbars[0], "get_hatchcolor"):
+            self.assertTrue(np.allclose(hbars[0].get_hatchcolor(), to_rgba("#facc15"), atol=1e-3))
+            self.assertEqual(float(hbars[0].get_edgecolor()[3]), 0.0)
+
+        # 4) AppState round-trip & legacy fallback
+        encoded = json.dumps(chart_to_app_state(chart))
+        restored = chart_from_app_state(json.loads(encoded))
+        rs = restored.series[0]
+        self.assertEqual(rs.bar_hatch, "///")
+        self.assertEqual(rs.bar_hatch_color, "#ffffff")
+        self.assertEqual(rs.bar_point_colors, {s.point_ids[1]: "#ef4444"})
+        self.assertEqual(rs.bar_point_hatches, {s.point_ids[1]: "xxx", s.point_ids[2]: ""})
+        self.assertEqual(rs.bar_point_hatch_colors, {s.point_ids[1]: "#facc15"})
+
+        legacy = json.loads(encoded)
+        for item in legacy["Chart"]["series"]:
+            item.pop("bar_hatch", None)
+            item.pop("bar_hatch_color", None)
+            item.pop("bar_point_colors", None)
+            item.pop("bar_point_hatches", None)
+            item.pop("bar_point_hatch_colors", None)
+        ls = chart_from_app_state(legacy).series[0]
+        self.assertEqual(ls.bar_hatch, "")
+        self.assertEqual(ls.bar_hatch_color, "#1e293b")
+        self.assertEqual(ls.bar_point_colors, {})
+        self.assertEqual(ls.bar_point_hatches, {})
+        self.assertEqual(ls.bar_point_hatch_colors, {})
+
+        # 5) UI: SeriesPanel bar fill/hatch + DataPointsDialog per-bar color/hatch + Undo/Redo
+        app = ensure_qapp()
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                ui_series = SeriesData(
+                    key="ub1",
+                    name="UI Bar",
+                    chart_type="xlColumnClustered",
+                    render_kind="column",
+                    x_values=["A", "B", "C"],
+                    y_values=[12.0, 22.0, 18.0],
+                    color="#3b82f6",
+                    color_source="manual",
+                )
+                doc.chart = ChartModel(
+                    chart_type="column",
+                    x_mode="category",
+                    coordinate_mode="category_x",
+                    series=[ui_series],
+                )
+                doc.visible_series = {"ub1"}
+                window._refresh_all_ui()
+                app.processEvents()
+
+                sp = window.series_panel
+                self.assertTrue(sp.bar_fill_color_btn.isEnabled())
+                self.assertTrue(sp.bar_hatch_combo.isEnabled())
+                sp.bar_fill_color_btn.set_color("#0ea5e9")
+                sp.bar_fill_color_btn.color_changed.emit("#0ea5e9")
+                sp.bar_hatch_combo.setCurrentIndex(sp.bar_hatch_combo.findData("///"))
+                sp.bar_hatch_color_btn.set_color("#f8fafc")
+                sp.bar_hatch_color_btn.color_changed.emit("#f8fafc")
+                app.processEvents()
+                self.assertEqual(ui_series.color, "#0ea5e9")
+                self.assertEqual(sp.line_color_btn.color(), "#0ea5e9")
+                self.assertEqual(ui_series.bar_hatch, "///")
+                self.assertEqual(ui_series.bar_hatch_color, "#f8fafc")
+
+                window.act_data_points.setChecked(True)
+                app.processEvents()
+                dlg = window.data_points_dialog
+                self.assertTrue(dlg.bar_point_card.isVisible())
+                dlg.bar_point_card._header_btn.setChecked(True)
+                dlg.table.clearSelection()
+                dlg.table.item(1, 4).setSelected(True)
+                app.processEvents()
+                dlg.bar_pt_color_btn.set_color("#22c55e")
+                dlg.bar_pt_apply_color_btn.click()
+                dlg.bar_pt_hatch_color_btn.set_color("#fef08a")
+                dlg.bar_pt_hatch_combo.setCurrentIndex(dlg.bar_pt_hatch_combo.findData("xxx"))
+                dlg.bar_pt_apply_hatch_btn.click()
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                pid_b = ui_series.point_ids[1]
+                self.assertEqual(ui_series.bar_point_colors.get(pid_b), "#22c55e")
+                self.assertEqual(ui_series.bar_point_hatches.get(pid_b), "xxx")
+                self.assertEqual(ui_series.bar_point_hatch_colors.get(pid_b), "#fef08a")
+                self.assertFalse(dlg.table.item(1, 4).icon().isNull())
+
+                window.undo()
+                app.processEvents()
+                self.assertNotIn(pid_b, doc.chart.series[0].bar_point_hatches)
+                window.redo()
+                app.processEvents()
+                self.assertEqual(doc.chart.series[0].bar_point_hatches.get(pid_b), "xxx")
+
+                dlg.bar_pt_reset_btn.click()
+                app.processEvents()
+                self.assertEqual(doc.chart.series[0].bar_point_colors, {})
+                self.assertEqual(doc.chart.series[0].bar_point_hatches, {})
+                self.assertEqual(doc.chart.series[0].bar_point_hatch_colors, {})
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

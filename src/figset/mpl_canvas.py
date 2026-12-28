@@ -1161,14 +1161,24 @@ class ChartCanvas(FigureCanvas):
             self._register_artist(artist, label, "series", series.key)
             result = artist
         elif render_kind in {"column", "bar"}:
-            bar_edge_kwargs: dict[str, Any] = (
-                {
+            series_hatch = series.bar_hatch.strip()
+            has_hatchcolor_api = hasattr(Rectangle, "set_hatchcolor")
+            if series.bar_edge_visible:
+                bar_edge_kwargs: dict[str, Any] = {
                     "edgecolor": series.bar_edge_color,
                     "linewidth": float(series.bar_edge_width),
                 }
-                if series.bar_edge_visible
-                else {"edgecolor": "none", "linewidth": 0.0}
-            )
+            elif series_hatch and not has_hatchcolor_api:
+                bar_edge_kwargs = {
+                    "edgecolor": series.bar_hatch_color,
+                    "linewidth": 0.0,
+                }
+            else:
+                bar_edge_kwargs = {"edgecolor": "none", "linewidth": 0.0}
+            if series_hatch:
+                bar_edge_kwargs["hatch"] = series_hatch
+                if has_hatchcolor_api:
+                    bar_edge_kwargs["hatchcolor"] = series.bar_hatch_color
             stack_entry = self._bar_stack_plan.get(series.key)
             if stack_entry is not None:
                 bases, heights = stack_entry
@@ -1231,7 +1241,27 @@ class ChartCanvas(FigureCanvas):
                 bars = axes.barh(y_plot, x_plot, height=bar_width, **bar_edge_kwargs, **common)
                 pick_prefix = f"{label} / 横棒 "
             for index, bar in enumerate(bars):
-                self._point_bars[id(bar)] = series.point_ids[source_indices[index]]
+                pid = series.point_ids[source_indices[index]]
+                if pid in series.bar_point_colors:
+                    bar.set_facecolor(series.bar_point_colors[pid])
+                eff_hatch = (
+                    series.bar_point_hatches[pid].strip()
+                    if pid in series.bar_point_hatches
+                    else series_hatch
+                )
+                eff_hatch_color = series.bar_point_hatch_colors.get(pid, series.bar_hatch_color)
+                if pid in series.bar_point_hatches:
+                    bar.set_hatch(eff_hatch or None)
+                if eff_hatch:
+                    if hasattr(bar, "set_hatchcolor"):
+                        bar.set_hatchcolor(eff_hatch_color)
+                    elif not series.bar_edge_visible:
+                        bar.set_edgecolor(eff_hatch_color)
+                        bar.set_linewidth(0.0)
+                elif not series.bar_edge_visible:
+                    bar.set_edgecolor("none")
+                    bar.set_linewidth(0.0)
+                self._point_bars[id(bar)] = pid
                 self._make_pickable(
                     bar,
                     f"{pick_prefix}{index + 1}",
