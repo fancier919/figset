@@ -203,6 +203,26 @@ class SeriesPanel(QWidget):
             label_width=44,
         )
 
+        # Bar border controls (enabled for column/bar series)
+        self.bar_edge_vis_check = QCheckBox("表示")
+        self.bar_edge_color_btn = ColorSwatchButton("#1E293B")
+        self.bar_edge_width_spin = NoWheelDoubleSpinBox()
+        self.bar_edge_width_spin.setRange(0.2, 8.0)
+        self.bar_edge_width_spin.setDecimals(1)
+        self.bar_edge_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.bar_edge_width_spin.setFixedWidth(64)
+        self.bar_edge_vis_check.toggled.connect(self._on_bar_edge_changed)
+        self.bar_edge_color_btn.color_changed.connect(self._on_bar_edge_color_picked)
+        self.bar_edge_width_spin.valueChanged.connect(self._on_bar_edge_changed)
+        prop_card.add_row(
+            "棒の枠",
+            self.bar_edge_vis_check,
+            self.bar_edge_color_btn,
+            ScrubLabel("pt", self.bar_edge_width_spin),
+            self.bar_edge_width_spin,
+            label_width=44,
+        )
+
         # Marker picker grid
         prop_card.add_widget(QLabel("マーカー形状"))
         self.marker_picker = MarkerPickerWidget()
@@ -362,6 +382,18 @@ class SeriesPanel(QWidget):
             self.line_style_combo.setCurrentIndex(max(ls_idx, 0))
             self.line_width_spin.setValue(float(series.line_width))
 
+            is_bar_series = kind in {"column", "bar"}
+            self.bar_edge_vis_check.setChecked(bool(series.bar_edge_visible))
+            self.bar_edge_color_btn.set_color(series.bar_edge_color)
+            self.bar_edge_width_spin.setValue(float(series.bar_edge_width))
+            self.bar_edge_vis_check.setEnabled(is_bar_series)
+            self.bar_edge_color_btn.setEnabled(is_bar_series)
+            self.bar_edge_width_spin.setEnabled(is_bar_series and bool(series.bar_edge_visible))
+            bar_edge_tip = "" if is_bar_series else "棒グラフ（縦棒・横棒）系列のときに設定できます"
+            self.bar_edge_vis_check.setToolTip(bar_edge_tip)
+            self.bar_edge_color_btn.setToolTip(bar_edge_tip)
+            self.bar_edge_width_spin.setToolTip(bar_edge_tip)
+
             fill_col = series.marker_fill_color or line_col
             edge_col = series.marker_line_color or line_col
             is_hollow = fill_col.strip().lower() in {"#ffffff", "#fff", "white"}
@@ -504,6 +536,33 @@ class SeriesPanel(QWidget):
                 self._syncing = False
         s.line_width = line_width
         self.chart_edited.emit("線スタイルを変更")
+
+    def _on_bar_edge_color_picked(self, color: str) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.bar_edge_color = color
+        s.bar_edge_visible = True
+        self._syncing = True
+        try:
+            self.bar_edge_vis_check.setChecked(True)
+            self.bar_edge_width_spin.setEnabled(True)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("棒の枠線色を変更")
+
+    def _on_bar_edge_changed(self) -> None:
+        if self._syncing:
+            return
+        s = self._selected_series()
+        if s is None:
+            return
+        s.bar_edge_visible = self.bar_edge_vis_check.isChecked()
+        s.bar_edge_width = max(0.2, float(self.bar_edge_width_spin.value()))
+        self.bar_edge_width_spin.setEnabled(bool(s.bar_edge_visible))
+        self.chart_edited.emit("棒の枠線設定を変更")
 
     def _on_marker_picked(self, style: str | None, hollow: bool) -> None:
         if self._syncing:
@@ -717,13 +776,13 @@ class SeriesDetailDialog(QDialog):
             "同じ番号の系列を1つのグループにまとめます（集合では群内/群間の間隔差、積み上げでは群ごとに並列積上）"
         )
         self.bar_group_spin.valueChanged.connect(self._on_appearance_changed)
-        bar_group_hint = QLabel("集合の間隔分け・並列積上に使用")
+        bar_group_hint = QLabel("同カテゴリ内の棒間隔・並列積上用")
         bar_group_hint.setObjectName("mutedHint")
         order_card.add_row(
-            "棒グループ",
+            "系列グループ",
             self.bar_group_spin,
             bar_group_hint,
-            label_width=64,
+            label_width=76,
         )
         body_layout.addWidget(order_card)
 

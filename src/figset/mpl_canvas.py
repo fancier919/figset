@@ -22,11 +22,21 @@ from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from matplotlib.patches import Ellipse, Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MultipleLocator
+from matplotlib.transforms import offset_copy
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QSizePolicy
 
-from .data_view import category_group, category_indices, category_label, hidden_connection_pairs, point_values, view_indices
+from .data_view import (
+    category_group,
+    category_group_runs,
+    category_indices,
+    category_label,
+    category_positions_for_indices,
+    hidden_connection_pairs,
+    point_values,
+    view_indices,
+)
 from .date_view import date_coordinate
 from .models import (
     AnnotationData,
@@ -441,10 +451,13 @@ class ChartCanvas(FigureCanvas):
                 continue
             group = "xlSecondary" if key.endswith("secondary") else "xlPrimary"
             indices = category_indices(chart, group)
-            positions = self._category_positions(len(indices))
+            positions = category_positions_for_indices(chart, group, indices)
             self._apply_category_labels(
                 chart, chart.chart_type, axes, positions, positions,
                 [category_label(chart, group, i) for i in indices],
+            )
+            self._draw_category_group_labels(
+                chart, key, axes, group, indices, positions,
             )
 
     def _apply_axis_limits_and_crossing(
@@ -1146,6 +1159,14 @@ class ChartCanvas(FigureCanvas):
             self._register_artist(artist, label, "series", series.key)
             result = artist
         elif render_kind in {"column", "bar"}:
+            bar_edge_kwargs: dict[str, Any] = (
+                {
+                    "edgecolor": series.bar_edge_color,
+                    "linewidth": float(series.bar_edge_width),
+                }
+                if series.bar_edge_visible
+                else {"edgecolor": "none", "linewidth": 0.0}
+            )
             stack_entry = self._bar_stack_plan.get(series.key)
             if stack_entry is not None:
                 bases, heights = stack_entry
@@ -1165,6 +1186,7 @@ class ChartCanvas(FigureCanvas):
                         heights,
                         width=bar_width,
                         bottom=bases,
+                        **bar_edge_kwargs,
                         **common,
                     )
                     pick_prefix = f"{label} / 棒 "
@@ -1184,6 +1206,7 @@ class ChartCanvas(FigureCanvas):
                         heights,
                         height=bar_width,
                         left=bases,
+                        **bar_edge_kwargs,
                         **common,
                     )
                     pick_prefix = f"{label} / 横棒 "
@@ -1200,10 +1223,10 @@ class ChartCanvas(FigureCanvas):
                 if chart.bar_placement == "stacked100":
                     stacked_value_labels = heights
             elif render_kind == "column":
-                bars = axes.bar(x_plot, y_plot, width=bar_width, **common)
+                bars = axes.bar(x_plot, y_plot, width=bar_width, **bar_edge_kwargs, **common)
                 pick_prefix = f"{label} / 棒 "
             else:
-                bars = axes.barh(y_plot, x_plot, height=bar_width, **common)
+                bars = axes.barh(y_plot, x_plot, height=bar_width, **bar_edge_kwargs, **common)
                 pick_prefix = f"{label} / 横棒 "
             for index, bar in enumerate(bars):
                 self._point_bars[id(bar)] = series.point_ids[source_indices[index]]
@@ -1688,8 +1711,10 @@ class ChartCanvas(FigureCanvas):
             x_values = [date_coordinate(x, chart.data.date_encoding) for x in x_values]
         positions = self._category_positions(len(y_values))
         if chart.x_mode == "category" and series is not None:
-            domain = category_indices(chart, category_group(chart, series))
-            mapping = {index: position for position, index in enumerate(domain, start=1)}
+            group_key = category_group(chart, series)
+            domain = category_indices(chart, group_key)
+            domain_positions = category_positions_for_indices(chart, group_key, domain)
+            mapping = dict(zip(domain, domain_positions))
             positions = [mapping[index] for index in view_indices(chart, series)]
         if coordinate_mode == "category_x" and render_kind != "bar":
             return positions, y_values
@@ -1738,6 +1763,166 @@ class ChartCanvas(FigureCanvas):
         elif coordinate_mode == "category_y" and render_kind == "bar":
             axes.set_yticks(y_plot)
             axes.set_yticklabels(text_labels)
+
+    @staticmethod
+    def _visual_text_width_em(text: str) -> float:
+        lines = text.splitlines() or [text]
+        return max(
+            (sum(1.0 if ord(ch) > 127 else 0.58 for ch in line) for line in lines),
+            default=1.0,
+        )
+
+    def _draw_category_group_labels(
+        self,
+        chart: ChartModel,
+        axis_key: str,
+        axes: Any,
+        group: str,
+        indices: list[int],
+        positions: list[float],
+    ) -> None:
+        """Draw 2nd-level parent group brackets and labels along a category axis."""
+        if not chart.data.category_group_labels_visible:
+            return
+        runs = category_group_runs(chart, group, indices, positions)
+        if not runs:
+            return
+        axis_settings = chart.axis_settings(axis_key)
+        if axis_settings is None:
+            return
+
+        axis_name = axis_dimension(axis_key)
+        is_secondary = axis_key.endswith("_secondary")
+        first_labels = [
+            format_data_label_value(category_label(chart, group, i))
+            for i in indices
+        ]
+        fs = max(4.0, float(axis_settings.tick_label_size))
+        rot_rad = math.radians(abs(float(axis_settings.tick_label_rotation)))
+        max_lines = max((max(1, len(lbl.splitlines())) for lbl in first_labels), default=1)
+        max_width_em = max((self._visual_text_width_em(lbl) for lbl in first_labels), default=1.0)
+        tick_mark_pt = 4.0 if axis_settings.tick_marks_visible else 0.0
+        if axis_settings.tick_labels_visible:
+            if axis_name == "x":
+                first_extent = fs * (1.25 * max_lines) * math.cos(rot_rad) + fs * max_width_em * math.sin(rot_rad)
+            else:
+                first_extent = fs * max_width_em * math.cos(rot_rad) + fs * (1.25 * max_lines) * math.sin(rot_rad)
+            base_offset_pt = float(axis_settings.tick_label_pad) + tick_mark_pt + first_extent
+        else:
+            base_offset_pt = tick_mark_pt + 4.0
+
+        pad_pt = max(0.0, min(48.0, float(chart.data.category_group_label_pad)))
+        bracket_pt = base_offset_pt + pad_pt
+        text_pt = bracket_pt + (4.0 if chart.data.category_group_divider_visible else 0.0)
+        half_span = (
+            min(0.42, max(0.28, float(chart.bar_width_ratio) * 0.5))
+            if chart.chart_type in {"column", "bar"}
+            else 0.35
+        )
+        sign = 1.0 if is_secondary else -1.0
+        anchor = 1.0 if is_secondary else 0.0
+
+        for run_idx, (label, start_pos, end_pos, _run_indices) in enumerate(runs):
+            center = 0.5 * (start_pos + end_pos)
+            lo = start_pos - half_span
+            hi = end_pos + half_span
+            if axis_name == "x":
+                if chart.data.category_group_divider_visible:
+                    b_trans = offset_copy(
+                        axes.get_xaxis_transform(),
+                        fig=self.figure,
+                        y=sign * bracket_pt,
+                        units="points",
+                    )
+                    line = Line2D(
+                        [lo, hi],
+                        [anchor, anchor],
+                        transform=b_trans,
+                        color=axis_settings.axis_line_color,
+                        linewidth=0.9,
+                        alpha=0.85,
+                        clip_on=False,
+                        solid_capstyle="butt",
+                    )
+                    line.set_gid(f"category_group_divider_{group}_{run_idx}")
+                    axes.add_line(line)
+                if label:
+                    t_trans = offset_copy(
+                        axes.get_xaxis_transform(),
+                        fig=self.figure,
+                        y=sign * text_pt,
+                        units="points",
+                    )
+                    txt = axes.text(
+                        center,
+                        anchor,
+                        label,
+                        transform=t_trans,
+                        ha="center",
+                        va="bottom" if is_secondary else "top",
+                        fontsize=fs,
+                        fontweight="bold",
+                        color=axis_settings.tick_label_color,
+                        clip_on=False,
+                    )
+                    txt.set_gid(f"category_group_label_{group}_{run_idx}")
+            else:
+                if chart.data.category_group_divider_visible:
+                    b_trans = offset_copy(
+                        axes.get_yaxis_transform(),
+                        fig=self.figure,
+                        x=sign * bracket_pt,
+                        units="points",
+                    )
+                    line = Line2D(
+                        [anchor, anchor],
+                        [lo, hi],
+                        transform=b_trans,
+                        color=axis_settings.axis_line_color,
+                        linewidth=0.9,
+                        alpha=0.85,
+                        clip_on=False,
+                        solid_capstyle="butt",
+                    )
+                    line.set_gid(f"category_group_divider_{group}_{run_idx}")
+                    axes.add_line(line)
+                if label:
+                    t_trans = offset_copy(
+                        axes.get_yaxis_transform(),
+                        fig=self.figure,
+                        x=sign * text_pt,
+                        units="points",
+                    )
+                    txt = axes.text(
+                        anchor,
+                        center,
+                        label,
+                        transform=t_trans,
+                        ha="left" if is_secondary else "right",
+                        va="center",
+                        fontsize=fs,
+                        fontweight="bold",
+                        color=axis_settings.tick_label_color,
+                        clip_on=False,
+                    )
+                    txt.set_gid(f"category_group_label_{group}_{run_idx}")
+
+        non_empty_labels = [lbl for lbl, _, _, _ in runs if lbl]
+        if non_empty_labels:
+            if axis_name == "x":
+                max_grp_lines = max(max(1, len(lbl.splitlines())) for lbl in non_empty_labels)
+                extra_title_pad = (text_pt - base_offset_pt) + fs * (1.35 * max_grp_lines) + 4.0
+                axes.xaxis.labelpad = float(axis_settings.axis_label_pad) + extra_title_pad
+            else:
+                max_grp_w = max(self._visual_text_width_em(lbl) for lbl in non_empty_labels)
+                extra_title_pad = (text_pt - base_offset_pt) + fs * max_grp_w + 6.0
+                axes.yaxis.labelpad = float(axis_settings.axis_label_pad) + extra_title_pad
+        elif chart.data.category_group_divider_visible:
+            extra_bracket_pad = (bracket_pt - base_offset_pt) + 4.0
+            if axis_name == "x":
+                axes.xaxis.labelpad = float(axis_settings.axis_label_pad) + extra_bracket_pad
+            else:
+                axes.yaxis.labelpad = float(axis_settings.axis_label_pad) + extra_bracket_pad
 
     def _draw_legend_table(self, chart: ChartModel) -> None:
         """Draw the custom matrix-style legend table."""

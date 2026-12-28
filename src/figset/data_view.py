@@ -21,15 +21,31 @@ def category_series(chart: ChartModel, group: str) -> list[SeriesData]:
     return [series for series in chart.series if category_group(chart, series) == group]
 
 
-def category_indices(chart: ChartModel, group: str, *, filtered: bool = True) -> list[int]:
+def category_indices(
+    chart: ChartModel,
+    group: str,
+    *,
+    filtered: bool = True,
+    ordered: bool | None = None,
+) -> list[int]:
     count = max((len(series.point_ids) for series in category_series(chart, group)), default=0)
     indices = list(range(count))
-    if not filtered:
-        return indices
-    if chart.data.category_filter_enabled:
-        indices = indices[max(chart.data.category_start_index - 1, 0):chart.data.category_end_index]
-    hidden = set(chart.data.hidden_category_positions.get(group, []))
-    return [index for index in indices if index not in hidden]
+    if filtered:
+        if chart.data.category_filter_enabled:
+            indices = indices[max(chart.data.category_start_index - 1, 0):chart.data.category_end_index]
+        hidden = set(chart.data.hidden_category_positions.get(group, []))
+        indices = [index for index in indices if index not in hidden]
+    should_order = filtered if ordered is None else ordered
+    if should_order and indices:
+        gids = [category_group_id(chart, group, idx) for idx in indices]
+        if any(gid > 0 for gid in gids):
+            order_pairs = [
+                (0 if gid > 0 else 1, gid if gid > 0 else 0, pos, idx)
+                for pos, (idx, gid) in enumerate(zip(indices, gids))
+            ]
+            order_pairs.sort()
+            indices = [idx for _bucket, _gid, _pos, idx in order_pairs]
+    return indices
 
 
 def category_label(chart: ChartModel, group: str, index: int) -> Any:
@@ -38,6 +54,246 @@ def category_label(chart: ChartModel, group: str, index: int) -> Any:
         if index < len(series.point_ids):
             return series.x_values[index]
     return index + 1
+
+
+def _legacy_label_maps(chart: ChartModel, group: str) -> tuple[dict[str, int], dict[int, str]]:
+    """Build deterministic (label->id, id->label) maps from legacy string labels."""
+    legacy = chart.data.category_group_labels.get(group)
+    if not isinstance(legacy, dict) or not legacy:
+        return {}, {}
+    def _sort_key(item: tuple[str, Any]) -> tuple[int, str]:
+        try:
+            return (int(item[0]), item[0])
+        except ValueError:
+            return (10**9, item[0])
+    label_to_id: dict[str, int] = {}
+    id_to_label: dict[int, str] = {}
+    next_id = 1
+    for _k, raw in sorted(legacy.items(), key=_sort_key):
+        text = str(raw or "").strip()
+        if not text or text in label_to_id:
+            continue
+        if next_id > 12:
+            break
+        label_to_id[text] = next_id
+        id_to_label[next_id] = text
+        next_id += 1
+    return label_to_id, id_to_label
+
+
+def category_group_id(chart: ChartModel, group: str, cat_index: int) -> int:
+    """Return the numeric group ID (0=none, 1..12) for one category index."""
+    id_map = chart.data.category_group_ids.get(group)
+    if isinstance(id_map, dict) and id_map:
+        raw = id_map.get(str(cat_index))
+        try:
+            return max(0, min(12, int(raw))) if raw is not None else 0
+        except (TypeError, ValueError):
+            return 0
+    legacy = chart.data.category_group_labels.get(group)
+    if isinstance(legacy, dict) and legacy:
+        label_to_id, _ = _legacy_label_maps(chart, group)
+        text = str(legacy.get(str(cat_index)) or "").strip()
+        return label_to_id.get(text, 0)
+    return 0
+
+
+def _migrate_legacy_group_labels(chart: ChartModel, group: str) -> None:
+    if chart.data.category_group_ids.get(group):
+        return
+    legacy = chart.data.category_group_labels.get(group)
+    if not isinstance(legacy, dict) or not legacy:
+        return
+    label_to_id, id_to_label = _legacy_label_maps(chart, group)
+    migrated_ids: dict[str, int] = {}
+    for k, raw in legacy.items():
+        text = str(raw or "").strip()
+        gid = label_to_id.get(text, 0)
+        if gid > 0:
+            migrated_ids[str(k)] = gid
+    if migrated_ids:
+        chart.data.category_group_ids[group] = migrated_ids
+    if id_to_label:
+        names = dict(chart.data.category_group_names.get(group, {}))
+        for gid, text in id_to_label.items():
+            names.setdefault(str(gid), text)
+        chart.data.category_group_names[group] = names
+    chart.data.category_group_labels.pop(group, None)
+
+
+def set_category_group_ids(
+    chart: ChartModel,
+    group: str,
+    mapping: dict[int, int],
+) -> None:
+    """Update numeric group IDs (0=clear, 1..12) for one axis group."""
+    if not chart.data.category_group_ids.get(group) and chart.data.category_group_labels.get(group):
+        _migrate_legacy_group_labels(chart, group)
+    current = dict(chart.data.category_group_ids.get(group, {}))
+    for cat_index, raw_gid in mapping.items():
+        gid = max(0, min(12, int(raw_gid)))
+        key = str(int(cat_index))
+        if gid > 0:
+            current[key] = gid
+        else:
+            current.pop(key, None)
+    if current:
+        chart.data.category_group_ids[group] = current
+    else:
+        chart.data.category_group_ids.pop(group, None)
+    chart.data.category_group_labels.pop(group, None)
+
+
+def category_group_title(chart: ChartModel, group: str, group_id: int) -> str:
+    """Return the display name for a numeric group ID."""
+    gid = int(group_id)
+    if gid <= 0:
+        return ""
+    names = chart.data.category_group_names.get(group)
+    if isinstance(names, dict):
+        title = str(names.get(str(gid)) or "").strip()
+        if title:
+            return title
+    if not chart.data.category_group_ids.get(group):
+        _, id_to_label = _legacy_label_maps(chart, group)
+        return id_to_label.get(gid, "")
+    return ""
+
+
+def set_category_group_title(
+    chart: ChartModel,
+    group: str,
+    group_id: int,
+    title: str,
+) -> None:
+    """Store or clear the 2nd-level display label for a numeric group ID."""
+    gid = int(group_id)
+    if gid <= 0:
+        return
+    if not chart.data.category_group_ids.get(group) and chart.data.category_group_labels.get(group):
+        _migrate_legacy_group_labels(chart, group)
+    current = dict(chart.data.category_group_names.get(group, {}))
+    cleaned = str(title or "").strip()
+    if cleaned:
+        current[str(gid)] = cleaned
+    else:
+        current.pop(str(gid), None)
+    if current:
+        chart.data.category_group_names[group] = current
+    else:
+        chart.data.category_group_names.pop(group, None)
+
+
+def category_group_name(chart: ChartModel, group: str, cat_index: int) -> str:
+    """Return the user-assigned parent group name for one category index."""
+    if chart.data.category_group_ids.get(group):
+        gid = category_group_id(chart, group, cat_index)
+        return category_group_title(chart, group, gid) if gid > 0 else ""
+    group_map = chart.data.category_group_labels.get(group)
+    if not isinstance(group_map, dict):
+        return ""
+    return str(group_map.get(str(cat_index)) or "").strip()
+
+
+def set_category_group_names(
+    chart: ChartModel,
+    group: str,
+    mapping: dict[int, str],
+) -> None:
+    """Update parent group names for one axis group, dropping empty entries."""
+    if chart.data.category_group_ids.get(group):
+        name_to_id: dict[str, int] = {}
+        for k, v in chart.data.category_group_names.get(group, {}).items():
+            try:
+                name_to_id[str(v).strip()] = int(k)
+            except ValueError:
+                continue
+        used_ids = set(chart.data.category_group_ids.get(group, {}).values()) | set(name_to_id.values())
+        id_updates: dict[int, int] = {}
+        for cat_index, raw_name in mapping.items():
+            cleaned = str(raw_name or "").strip()
+            if not cleaned:
+                id_updates[cat_index] = 0
+                continue
+            gid = name_to_id.get(cleaned)
+            if gid is None:
+                gid = next((candidate for candidate in range(1, 13) if candidate not in used_ids), 12)
+                used_ids.add(gid)
+                name_to_id[cleaned] = gid
+                set_category_group_title(chart, group, gid, cleaned)
+            id_updates[cat_index] = gid
+        set_category_group_ids(chart, group, id_updates)
+        return
+
+    current = dict(chart.data.category_group_labels.get(group, {}))
+    for cat_index, raw_name in mapping.items():
+        cleaned = str(raw_name or "").strip()
+        key = str(int(cat_index))
+        if cleaned:
+            current[key] = cleaned
+        else:
+            current.pop(key, None)
+    if current:
+        chart.data.category_group_labels[group] = current
+    else:
+        chart.data.category_group_labels.pop(group, None)
+
+
+def category_positions_for_indices(
+    chart: ChartModel,
+    group: str,
+    indices: list[int],
+) -> list[float]:
+    """Return category coordinates with extra spacing at parent-group boundaries."""
+    if not indices:
+        return []
+    extra_gap = max(0.0, min(3.0, float(chart.data.category_group_gap)))
+    gids = [category_group_id(chart, group, idx) for idx in indices]
+    if extra_gap <= 0.0 or not any(g > 0 for g in gids):
+        return [float(pos) for pos in range(1, len(indices) + 1)]
+    positions: list[float] = [1.0]
+    for k in range(1, len(indices)):
+        step = 1.0 + extra_gap if gids[k] != gids[k - 1] else 1.0
+        positions.append(positions[-1] + step)
+    return positions
+
+
+def category_group_runs(
+    chart: ChartModel,
+    group: str,
+    indices: list[int],
+    positions: list[float],
+) -> list[tuple[str, float, float, list[int]]]:
+    """Group contiguous visible categories sharing the same positive group ID."""
+    runs: list[tuple[str, float, float, list[int]]] = []
+    cur_gid = 0
+    cur_start = 0.0
+    cur_end = 0.0
+    cur_indices: list[int] = []
+
+    def _flush() -> None:
+        if cur_gid > 0 and cur_indices:
+            label = category_group_title(chart, group, cur_gid)
+            runs.append((label, cur_start, cur_end, list(cur_indices)))
+
+    for idx, pos in zip(indices, positions):
+        gid = category_group_id(chart, group, idx)
+        if gid <= 0:
+            _flush()
+            cur_gid = 0
+            cur_indices = []
+            continue
+        if gid == cur_gid and cur_indices:
+            cur_end = float(pos)
+            cur_indices.append(idx)
+        else:
+            _flush()
+            cur_gid = gid
+            cur_start = float(pos)
+            cur_end = float(pos)
+            cur_indices = [idx]
+    _flush()
+    return runs
 
 
 def set_categories_visible(chart: ChartModel, group: str, indices: list[int], visible: bool) -> None:

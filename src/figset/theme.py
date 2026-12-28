@@ -337,6 +337,7 @@ def studio_stylesheet(font_stack: str) -> str:
         subcontrol-origin: border;
         subcontrol-position: top right;
         width: 18px;
+        margin: 1px 1px 0px 0px;
         border-left: 1px solid #E2E8F0;
         border-top-right-radius: 5px;
         background: #F8FAFC;
@@ -345,6 +346,7 @@ def studio_stylesheet(font_stack: str) -> str:
         subcontrol-origin: border;
         subcontrol-position: bottom right;
         width: 18px;
+        margin: 0px 1px 1px 0px;
         border-left: 1px solid #E2E8F0;
         border-top: 1px solid #E2E8F0;
         border-bottom-right-radius: 5px;
@@ -353,6 +355,45 @@ def studio_stylesheet(font_stack: str) -> str:
     QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
     QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
         background: #EFF6FF;
+    }
+    QSpinBox#tableGroupSpin {
+        background: #FFFFFF;
+        border: 1px solid #94A3B8;
+        border-radius: 5px;
+        padding: 1px 4px 1px 4px;
+        min-height: 20px;
+        color: #0F172A;
+    }
+    QSpinBox#tableGroupSpin:focus {
+        border-color: #2563EB;
+    }
+    QSpinBox#tableGroupSpin::up-button,
+    QSpinBox#tableGroupSpin::down-button {
+        width: 20px;
+        background: #F1F5F9;
+        border-left: 1px solid #CBD5E1;
+    }
+    QSpinBox#tableGroupSpin::up-button {
+        margin: 1px 1px 0px 0px;
+        border-top-right-radius: 4px;
+    }
+    QSpinBox#tableGroupSpin::down-button {
+        margin: 0px 1px 1px 0px;
+        border-top: 1px solid #E2E8F0;
+        border-bottom-right-radius: 4px;
+    }
+    QSpinBox#tableGroupSpin::up-button:hover,
+    QSpinBox#tableGroupSpin::down-button:hover {
+        background: #DBEAFE;
+    }
+    QSplitter#dataPointsSplitter::handle:vertical {
+        height: 6px;
+        margin: 2px 36px;
+        background: #CBD5E1;
+        border-radius: 3px;
+    }
+    QSplitter#dataPointsSplitter::handle:vertical:hover {
+        background: #60A5FA;
     }
     QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
         image: url(__CHEVRON_UP__);
@@ -575,6 +616,14 @@ def studio_stylesheet(font_stack: str) -> str:
     QAbstractScrollArea::corner {
         background: transparent;
         border: none;
+    }
+    QToolTip {
+        background-color: #FFFFFF;
+        color: #0F172A;
+        border: 1px solid #CBD5E1;
+        border-radius: 5px;
+        padding: 4px 8px;
+        font-size: 11px;
     }
     """
     return (

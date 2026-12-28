@@ -73,6 +73,7 @@ class StyleFramePanel(QWidget):
     recipe_applied = Signal(str, bool)
     recipe_save_requested = Signal(str)
     recipe_delete_requested = Signal(str)
+    open_category_groups_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -295,7 +296,7 @@ class StyleFramePanel(QWidget):
         self.bar_group_gap_spin.set_step_profile(5, fine=1, coarse=15)
         self.bar_group_gap_spin.setFixedWidth(72)
         self.bar_group_gap_spin.setToolTip(
-            "異なる棒グループ間の間隔（棒幅比 %）。系列詳細で「棒グループ」を分けると適用されます"
+            "異なる系列グループ間の間隔（棒幅比 %）。系列詳細で「系列グループ」を分けると適用されます"
         )
         self.bar_group_gap_spin.valueChanged.connect(self._on_bar_dimensions_changed)
         basic_card.add_row(
@@ -306,6 +307,14 @@ class StyleFramePanel(QWidget):
             self.bar_group_gap_spin,
             label_width=76,
         )
+
+        self.category_groups_btn = QPushButton("横軸グループ設定...")
+        self.category_groups_btn.setObjectName("subtleChip")
+        self.category_groups_btn.setToolTip(
+            "横軸カテゴリ（X軸ラベル）を複数グループに分けて間隔と2段目ラベルを設定します"
+        )
+        self.category_groups_btn.clicked.connect(self.open_category_groups_requested)
+        basic_card.add_row("横軸グループ", self.category_groups_btn, label_width=76)
         root.addWidget(basic_card)
 
         # 4. Style Recipes
@@ -568,6 +577,7 @@ class StyleFramePanel(QWidget):
         self.bar_group_gap_spin.setEnabled(
             has_bar and placement in {"grouped", "stacked", "stacked100"}
         )
+        self.category_groups_btn.setEnabled(chart is not None and chart.x_mode == "category")
 
     def _on_bar_placement_changed(self, placement: str) -> None:
         if self._syncing or self._chart is None:

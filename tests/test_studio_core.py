@@ -2730,8 +2730,8 @@ def create_plugin():
                 app.processEvents()
                 self.assertTrue(dlg.compact_categories_btn.isVisible())
                 # Hide both points in category index 1 ("B")
-                dlg.table.item(1, 2).setCheckState(Qt.CheckState.Unchecked)
                 dlg.table.item(1, 3).setCheckState(Qt.CheckState.Unchecked)
+                dlg.table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
                 app.processEvents()
                 self.assertTrue(dlg.compact_categories_btn.isEnabled())
                 dlg.compact_categories_btn.click()
@@ -3534,6 +3534,425 @@ def create_plugin():
                 window.redo()
                 app.processEvents()
                 self.assertAlmostEqual(doc.chart.series[0].x_error_bars.fixed_value, 0.5)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+
+    def test_category_groups_spacing_second_level_labels_ui_and_roundtrip(self) -> None:
+        from figset.data_view import (
+            category_positions_for_indices,
+            set_categories_visible,
+            set_category_group_names,
+        )
+
+        ensure_qapp()
+        canvas = ChartCanvas()
+
+        s1 = SeriesData(
+            key="vals",
+            name="Values",
+            chart_type="xlColumnClustered",
+            render_kind="column",
+            x_values=["A1", "A2", "A3", "B1", "B2"],
+            y_values=[10.0, 20.0, 15.0, 25.0, 30.0],
+        )
+        chart = ChartModel(
+            chart_type="column",
+            x_mode="category",
+            coordinate_mode="category_x",
+            x_axis=AxisSettings(label="項目", axis_label_pad=6.0),
+            y_axis=AxisSettings(label="値", axis_label_pad=6.0),
+            series=[s1],
+        )
+        set_category_group_names(
+            chart,
+            "xlPrimary",
+            {0: "条件A", 1: "条件A", 2: "条件A", 3: "条件B", 4: "条件B"},
+        )
+        chart.data.category_group_gap = 0.8
+        chart.data.category_group_labels_visible = True
+        chart.data.category_group_divider_visible = True
+
+        # 1) Positions math
+        pos = category_positions_for_indices(chart, "xlPrimary", [0, 1, 2, 3, 4])
+        self.assertEqual([round(p, 4) for p in pos], [1.0, 2.0, 3.0, 4.8, 5.8])
+
+        # 2) Column render: ticks, 2nd-level labels, brackets, labelpad & margin growth
+        canvas.plot_chart(chart)
+        self.assertEqual([round(float(x), 4) for x in canvas.axes.get_xticks()], [1.0, 2.0, 3.0, 4.8, 5.8])
+        grp_texts = {
+            t.get_gid(): t
+            for t in canvas.axes.texts
+            if t.get_gid() and t.get_gid().startswith("category_group_label_xlPrimary_")
+        }
+        self.assertEqual(len(grp_texts), 2)
+        self.assertEqual(grp_texts["category_group_label_xlPrimary_0"].get_text(), "条件A")
+        self.assertAlmostEqual(grp_texts["category_group_label_xlPrimary_0"].get_position()[0], 2.0)
+        self.assertEqual(grp_texts["category_group_label_xlPrimary_1"].get_text(), "条件B")
+        self.assertAlmostEqual(grp_texts["category_group_label_xlPrimary_1"].get_position()[0], 5.3)
+        grp_dividers = [
+            ln for ln in canvas.axes.lines
+            if ln.get_gid() and ln.get_gid().startswith("category_group_divider_xlPrimary_")
+        ]
+        self.assertEqual(len(grp_dividers), 2)
+        self.assertGreater(canvas.axes.xaxis.labelpad, chart.x_axis.axis_label_pad)
+        margin_with_grp = canvas.measure_required_margins_px(chart, ensure_draw=True)[3]
+
+        chart.data.category_group_labels_visible = False
+        canvas.plot_chart(chart)
+        margin_without_grp = canvas.measure_required_margins_px(chart, ensure_draw=True)[3]
+        self.assertGreater(margin_with_grp, margin_without_grp)
+        chart.data.category_group_labels_visible = True
+
+        # 3) Hide category index 1 (A2): positions & centering recompute cleanly
+        set_categories_visible(chart, "xlPrimary", [1], False)
+        canvas.plot_chart(chart)
+        self.assertEqual([round(float(x), 4) for x in canvas.axes.get_xticks()], [1.0, 2.0, 3.8, 4.8])
+        grp_texts_hidden = {
+            t.get_gid(): t
+            for t in canvas.axes.texts
+            if t.get_gid() and t.get_gid().startswith("category_group_label_xlPrimary_")
+        }
+        self.assertAlmostEqual(grp_texts_hidden["category_group_label_xlPrimary_0"].get_position()[0], 1.5)
+
+        # 4) Horizontal bar chart: Y ticks, Y-side 2nd-level labels, Y labelpad
+        chart.chart_type = "bar"
+        chart.coordinate_mode = "category_y"
+        chart.series[0].chart_type = "xlBarClustered"
+        chart.series[0].render_kind = "bar"
+        canvas.plot_chart(chart)
+        self.assertEqual([round(float(y), 4) for y in canvas.axes.get_yticks()], [1.0, 2.0, 3.8, 4.8])
+        bar_grp_texts = {
+            t.get_gid(): t
+            for t in canvas.axes.texts
+            if t.get_gid() and t.get_gid().startswith("category_group_label_xlPrimary_")
+        }
+        self.assertEqual(len(bar_grp_texts), 2)
+        self.assertGreater(canvas.axes.yaxis.labelpad, chart.y_axis.axis_label_pad)
+
+        # 5) AppState round-trip & legacy fallback
+        state = chart_to_app_state(chart)
+        encoded = json.dumps(state, allow_nan=False)
+        restored = chart_from_app_state(json.loads(encoded))
+        self.assertEqual(
+            restored.data.category_group_labels,
+            {"xlPrimary": {"0": "条件A", "1": "条件A", "2": "条件A", "3": "条件B", "4": "条件B"}},
+        )
+        self.assertAlmostEqual(restored.data.category_group_gap, 0.8)
+        self.assertTrue(restored.data.category_group_labels_visible)
+        self.assertTrue(restored.data.category_group_divider_visible)
+
+        legacy = json.loads(encoded)
+        for key in (
+            "category_group_labels",
+            "category_group_gap",
+            "category_group_labels_visible",
+            "category_group_divider_visible",
+            "category_group_label_pad",
+        ):
+            legacy["Chart"]["data"].pop(key, None)
+        legacy_chart = chart_from_app_state(legacy)
+        self.assertEqual(legacy_chart.data.category_group_labels, {})
+        self.assertEqual(
+            category_positions_for_indices(legacy_chart, "xlPrimary", [0, 1, 2]),
+            [1.0, 2.0, 3.0],
+        )
+
+        # 6) UI: StylePanel shortcut -> DataPointsDialog bulk assign, inline edit, Undo/Redo
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                doc.chart.chart_type = "column"
+                doc.chart.x_mode = "category"
+                doc.chart.coordinate_mode = "category_x"
+                for s in doc.chart.series:
+                    s.render_kind = "column"
+                window.style_panel.populate(doc.chart)
+                app.processEvents()
+                self.assertTrue(window.style_panel.category_groups_btn.isEnabled())
+
+                window.style_panel.category_groups_btn.click()
+                app.processEvents()
+                dlg = window.data_points_dialog
+                self.assertTrue(dlg.isVisible())
+                self.assertTrue(dlg.cat_group_card.isVisible())
+                self.assertEqual(dlg.table.horizontalHeaderItem(2).text(), "グループ")
+
+                # Bulk assign rows 0-1 -> group ID 1 via spinbox + apply button
+                active_grp = dlg._group
+                dlg.table.clearSelection()
+                dlg.table.item(0, 1).setSelected(True)
+                dlg.table.item(1, 1).setSelected(True)
+                dlg.cat_group_bulk_spin.setValue(1)
+                dlg.cat_group_apply_btn.click()
+                app.processEvents()
+                self.assertEqual(
+                    doc.chart.data.category_group_ids.get(active_grp, {}).get("0"),
+                    1,
+                )
+                self.assertEqual(
+                    doc.chart.data.category_group_ids.get(active_grp, {}).get("1"),
+                    1,
+                )
+                self.assertEqual(dlg._row_group_spins[0].value(), 1)
+                self.assertEqual(dlg._row_group_spins[1].value(), 1)
+
+                # Per-row spinbox assigns row 2 -> group ID 2 (creates gap even before naming)
+                dlg._row_group_spins[2].setValue(2)
+                app.processEvents()
+                self.assertEqual(
+                    doc.chart.data.category_group_ids.get(active_grp, {}).get("2"),
+                    2,
+                )
+                self.assertEqual(dlg.cat_group_title_id_spin.value(), 2)
+
+                # Assign display names for G1 and G2
+                dlg.cat_group_title_id_spin.setValue(1)
+                dlg.cat_group_name_edit.setText("前半")
+                dlg.cat_group_name_edit.editingFinished.emit()
+                app.processEvents()
+                dlg.cat_group_title_id_spin.setValue(2)
+                dlg.cat_group_name_edit.setText("後半")
+                dlg.cat_group_name_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertEqual(
+                    doc.chart.data.category_group_names.get(active_grp, {}).get("1"),
+                    "前半",
+                )
+                self.assertEqual(
+                    doc.chart.data.category_group_names.get(active_grp, {}).get("2"),
+                    "後半",
+                )
+
+                # Gap spinbox & Undo/Redo
+                dlg.cat_group_gap_spin.setValue(1.2)
+                window._flush_pending_redraw()
+                self.assertAlmostEqual(doc.chart.data.category_group_gap, 1.2)
+                window.undo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.data.category_group_gap, 0.6)
+                window.redo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.data.category_group_gap, 1.2)
+
+                # Resizable vertical splitter & scroll preservation across edits
+                from PySide6.QtWidgets import QSplitter
+                self.assertIsInstance(dlg.body_splitter, QSplitter)
+                self.assertEqual(dlg.body_splitter.orientation(), Qt.Orientation.Vertical)
+                self.assertEqual(dlg._row_group_spins[0].objectName(), "tableGroupSpin")
+                self.assertEqual(dlg._row_group_spins[0].toolTip(), "")
+                self.assertEqual(dlg.table.item(0, 2).toolTip(), "")
+                self.assertTrue(bool(dlg.table.horizontalHeaderItem(2).toolTip()))
+                self.assertIn("QToolTip", window.styleSheet())
+                self.assertIn("background-color: #FFFFFF", window.styleSheet())
+                self.assertIn("color: #0F172A", window.styleSheet())
+                cell_wrap = dlg.table.cellWidget(0, 2)
+                self.assertIsNotNone(cell_wrap)
+                assert cell_wrap is not None
+                self.assertGreater(cell_wrap.layout().contentsMargins().top(), 0)
+                self.assertGreater(cell_wrap.layout().contentsMargins().bottom(), 0)
+
+                h_before = dlg.table.height()
+                dlg.body_splitter.setSizes([240, 320])
+                app.processEvents()
+                self.assertNotEqual(dlg.table.height(), h_before)
+
+                # Scroll preservation on 20-category chart when changing a row's group spinbox
+                doc.chart = ChartModel(
+                    chart_type="column",
+                    x_mode="category",
+                    coordinate_mode="category_x",
+                    series=[
+                        SeriesData(
+                            key="many",
+                            name="Many",
+                            chart_type="xlColumnClustered",
+                            render_kind="column",
+                            x_values=[f"Cat{i}" for i in range(20)],
+                            y_values=[float(i + 1) for i in range(20)],
+                        )
+                    ],
+                )
+                doc.visible_series = {"many"}
+                window._refresh_all_ui()
+                dlg.resize(500, 520)
+                dlg.body_splitter.setSizes([220, 240])
+                app.processEvents()
+                vbar = dlg.table.verticalScrollBar()
+                self.assertGreater(vbar.maximum(), 0)
+                target_scroll = max(1, vbar.maximum() // 2)
+                vbar.setValue(target_scroll)
+                app.processEvents()
+                self.assertEqual(vbar.value(), target_scroll)
+
+                dlg._row_group_spins[10].setValue(1)
+                app.processEvents()
+                app.processEvents()
+                self.assertGreater(vbar.value(), 0)
+                self.assertEqual(vbar.value(), target_scroll)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+        # 7) Non-contiguous group reordering: A(0), D(3), E(4) -> G1; B(1), C(2) -> G2
+        from figset.data_view import category_indices, set_category_group_ids
+        reorder_chart = ChartModel(
+            chart_type="column",
+            x_mode="category",
+            coordinate_mode="category_x",
+            series=[
+                SeriesData(
+                    key="rs",
+                    name="RS",
+                    chart_type="xlColumnClustered",
+                    render_kind="column",
+                    x_values=["A", "B", "C", "D", "E"],
+                    y_values=[10.0, 20.0, 30.0, 40.0, 50.0],
+                )
+            ],
+        )
+        set_category_group_ids(reorder_chart, "xlPrimary", {0: 1, 3: 1, 4: 1, 1: 2, 2: 2})
+        reorder_chart.data.category_group_gap = 0.8
+        self.assertEqual(category_indices(reorder_chart, "xlPrimary"), [0, 3, 4, 1, 2])
+        self.assertEqual(category_indices(reorder_chart, "xlPrimary", filtered=False), [0, 1, 2, 3, 4])
+        canvas.plot_chart(reorder_chart)
+        self.assertEqual(
+            [t.get_text() for t in canvas.axes.get_xticklabels()],
+            ["A", "D", "E", "B", "C"],
+        )
+        self.assertEqual(
+            [round(float(x), 4) for x in canvas.axes.get_xticks()],
+            [1.0, 2.0, 3.0, 4.8, 5.8],
+        )
+        # Verify bar heights follow the reordered categories [A=10, D=40, E=50, B=20, C=30]
+        bars_sorted = sorted(canvas.axes.patches, key=lambda p: p.get_x())
+        self.assertEqual(
+            [float(p.get_height()) for p in bars_sorted],
+            [10.0, 40.0, 50.0, 20.0, 30.0],
+        )
+
+    def test_bar_edge_color_width_rendering_ui_and_roundtrip(self) -> None:
+        from matplotlib.colors import to_rgba
+
+        ensure_qapp()
+        canvas = ChartCanvas()
+
+        # 1) Default bar has no border
+        s1 = SeriesData(
+            key="b1",
+            name="Bar 1",
+            chart_type="xlColumnClustered",
+            render_kind="column",
+            x_values=["A", "B", "C"],
+            y_values=[10.0, 20.0, 15.0],
+        )
+        chart = ChartModel(
+            chart_type="column",
+            x_mode="category",
+            coordinate_mode="category_x",
+            series=[s1],
+        )
+        canvas.plot_chart(chart)
+        self.assertTrue(canvas.axes.patches)
+        self.assertAlmostEqual(float(canvas.axes.patches[0].get_linewidth()), 0.0)
+
+        # 2) Grouped column, stacked column, and horizontal bar with border color & width
+        s1.bar_edge_visible = True
+        s1.bar_edge_color = "#dc2626"
+        s1.bar_edge_width = 1.8
+        expected_rgba = to_rgba("#dc2626")
+
+        for ctype, cmode, bplace, stype, rkind in (
+            ("column", "category_x", "grouped", "xlColumnClustered", "column"),
+            ("column", "category_x", "stacked", "xlColumnStacked", "column"),
+            ("bar", "category_y", "grouped", "xlBarClustered", "bar"),
+        ):
+            chart.chart_type = ctype  # type: ignore[assignment]
+            chart.coordinate_mode = cmode  # type: ignore[assignment]
+            chart.bar_placement = bplace  # type: ignore[assignment]
+            s1.chart_type = stype
+            s1.render_kind = rkind  # type: ignore[assignment]
+            canvas.plot_chart(chart)
+            for patch in canvas.axes.patches:
+                self.assertAlmostEqual(float(patch.get_linewidth()), 1.8)
+                self.assertTrue(np.allclose(patch.get_edgecolor(), expected_rgba, atol=1e-3))
+
+        # 3) AppState round-trip & legacy fallback
+        state = chart_to_app_state(chart)
+        encoded = json.dumps(state, allow_nan=False)
+        restored = chart_from_app_state(json.loads(encoded))
+        rs = restored.series[0]
+        self.assertTrue(rs.bar_edge_visible)
+        self.assertEqual(rs.bar_edge_color, "#dc2626")
+        self.assertAlmostEqual(rs.bar_edge_width, 1.8)
+
+        legacy = json.loads(encoded)
+        for item in legacy["Chart"]["series"]:
+            item.pop("bar_edge_visible", None)
+            item.pop("bar_edge_color", None)
+            item.pop("bar_edge_width", None)
+        legacy_s = chart_from_app_state(legacy).series[0]
+        self.assertFalse(legacy_s.bar_edge_visible)
+        self.assertAlmostEqual(legacy_s.bar_edge_width, 1.0)
+
+        # 4) SeriesPanel UI: disabled on scatter, enabled on column, auto-enable on color pick, Undo/Redo
+        app = ensure_qapp()
+        sample_dir = ROOT / "tests" / "data"
+        sample = sorted(sample_dir.glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                sp = window.series_panel
+                app.processEvents()
+                # Sample[0] is scatter -> bar edge controls disabled
+                self.assertFalse(sp.bar_edge_vis_check.isEnabled())
+                self.assertFalse(sp.bar_edge_color_btn.isEnabled())
+
+                # Switch to column chart
+                doc.chart.chart_type = "column"
+                doc.chart.x_mode = "category"
+                doc.chart.coordinate_mode = "category_x"
+                doc.chart.series[0].render_kind = "column"
+                sp.populate(doc.chart, doc.visible_series)
+                app.processEvents()
+                self.assertTrue(sp.bar_edge_vis_check.isEnabled())
+                self.assertTrue(sp.bar_edge_color_btn.isEnabled())
+                self.assertFalse(sp.bar_edge_width_spin.isEnabled())
+
+                # Picking border color auto-enables bar_edge_visible
+                sp.bar_edge_color_btn.set_color("#0f172a")
+                sp.bar_edge_color_btn.color_changed.emit("#0f172a")
+                app.processEvents()
+                self.assertTrue(doc.chart.series[0].bar_edge_visible)
+                self.assertEqual(doc.chart.series[0].bar_edge_color, "#0f172a")
+                self.assertTrue(sp.bar_edge_width_spin.isEnabled())
+
+                # Change width + Undo/Redo
+                sp.bar_edge_width_spin.setValue(2.4)
+                window._flush_pending_redraw()
+                self.assertAlmostEqual(doc.chart.series[0].bar_edge_width, 2.4)
+                window.undo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.series[0].bar_edge_width, 1.0)
+                window.redo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.series[0].bar_edge_width, 2.4)
             finally:
                 window.close()
                 window.deleteLater()

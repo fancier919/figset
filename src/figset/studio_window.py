@@ -542,6 +542,7 @@ class FigSetStudioWindow(QMainWindow):
         self.style_panel.recipe_applied.connect(self._apply_named_recipe)
         self.style_panel.recipe_save_requested.connect(self._save_custom_recipe)
         self.style_panel.recipe_delete_requested.connect(self._delete_custom_recipe)
+        self.style_panel.open_category_groups_requested.connect(self._open_category_groups_dialog)
 
         self.axis_panel.chart_edited.connect(self._on_axis_panel_chart_edited)
         self.axis_panel.axis_selected.connect(self._on_axis_panel_axis_selected)
@@ -996,6 +997,12 @@ class FigSetStudioWindow(QMainWindow):
             return
         self.canvas.mute_series_selection_feedback()
         self._record_edit(doc, sync_panels=False)
+
+    def _open_category_groups_dialog(self) -> None:
+        if not self.act_data_points.isChecked():
+            self.act_data_points.setChecked(True)
+        else:
+            self.data_points_dialog.present_near(self)
 
     def _on_style_panel_chart_edited(self, description: str) -> None:
         self._on_chart_edited(description)

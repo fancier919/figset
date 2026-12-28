@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from PySide6.QtCore import QItemSelectionModel, QPoint, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -24,16 +26,27 @@ from PySide6.QtWidgets import (
 
 from .data_view import (
     category_group,
+    category_group_id,
+    category_group_title,
     category_indices,
     category_label,
     category_series,
     fully_hidden_categories,
     point_status,
     set_categories_visible,
+    set_category_group_ids,
+    set_category_group_title,
     set_points_visible,
 )
 from .models import ChartModel, SeriesData
-from .widgets import NoWheelComboBox, SectionCard, color_dot_pixmap
+from .widgets import (
+    NoWheelComboBox,
+    NoWheelDoubleSpinBox,
+    NoWheelSpinBox,
+    ScrubLabel,
+    SectionCard,
+    color_dot_pixmap,
+)
 
 
 _CONNECTION_STYLES: tuple[tuple[str, str], ...] = (
@@ -67,6 +80,10 @@ class DataPointsDialog(QDialog):
         self._series_colors: dict[str, str] = {}
         self._cells: dict[tuple[int, int], tuple[SeriesData, int]] = {}
         self._row_categories: list[int] = []
+        self._row_group_spins: dict[int, NoWheelSpinBox] = {}
+        self._active_group_title_id: int = 1
+        self._last_view_key: tuple[Any, ...] | None = None
+        self._scroll_restore_token: int = 0
         self._syncing = False
         self._positioned_once = False
 
@@ -122,18 +139,38 @@ class DataPointsDialog(QDialog):
         action_row.addWidget(self.restore_all_btn)
         root.addLayout(action_row)
 
+        # Resizable vertical splitter: table (top) vs grouping/options (bottom)
+        self.body_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.body_splitter.setObjectName("dataPointsSplitter")
+        self.body_splitter.setHandleWidth(8)
+        self.body_splitter.setChildrenCollapsible(False)
+
         # Point table
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setMinimumHeight(120)
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
-        root.addWidget(self.table, stretch=1)
+        self.body_splitter.addWidget(self.table)
+
+        bottom_scroll = QScrollArea()
+        bottom_scroll.setObjectName("inspectorScroll")
+        bottom_scroll.setWidgetResizable(True)
+        bottom_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        bottom_scroll.setMinimumHeight(90)
+        bottom_pane = QWidget()
+        bottom_layout = QVBoxLayout(bottom_pane)
+        bottom_layout.setContentsMargins(0, 4, 0, 0)
+        bottom_layout.setSpacing(8)
+        bottom_scroll.setWidget(bottom_pane)
 
         # Reason memo row
         reason_row = QHBoxLayout()
@@ -146,17 +183,93 @@ class DataPointsDialog(QDialog):
         self.reason_edit.editingFinished.connect(self._on_reason_committed)
         reason_row.addWidget(reason_lbl)
         reason_row.addWidget(self.reason_edit, stretch=1)
-        root.addLayout(reason_row)
+        bottom_layout.addLayout(reason_row)
 
-        # Canvas interaction & gap connection options
-        opt_card = SectionCard("図上操作・欠損点の接続")
+        # Category grouping card (shown only in category X mode)
+        self.cat_group_card = SectionCard("横軸カテゴリのグループ分け", collapsible=True, collapsed=False)
+        self.cat_group_bulk_spin = NoWheelSpinBox()
+        self.cat_group_bulk_spin.setRange(0, 12)
+        self.cat_group_bulk_spin.setSpecialValueText("なし")
+        self.cat_group_bulk_spin.set_step_profile(1, fine=1, coarse=2)
+        self.cat_group_bulk_spin.setValue(1)
+        self.cat_group_bulk_spin.setFixedWidth(66)
+        self.cat_group_apply_btn = QPushButton("選択行に設定")
+        self.cat_group_apply_btn.setObjectName("subtleChip")
+        self.cat_group_apply_btn.clicked.connect(self._on_apply_category_group)
+        self.cat_group_clear_btn = QPushButton("解除")
+        self.cat_group_clear_btn.setObjectName("subtleChip")
+        self.cat_group_clear_btn.clicked.connect(self._on_clear_category_group)
+        self.cat_group_card.add_row(
+            "一括設定",
+            self.cat_group_bulk_spin,
+            self.cat_group_apply_btn,
+            self.cat_group_clear_btn,
+            label_width=64,
+        )
+
+        self.cat_group_title_id_spin = NoWheelSpinBox()
+        self.cat_group_title_id_spin.setRange(1, 12)
+        self.cat_group_title_id_spin.setPrefix("G")
+        self.cat_group_title_id_spin.set_step_profile(1, fine=1, coarse=2)
+        self.cat_group_title_id_spin.setFixedWidth(64)
+        self.cat_group_title_id_spin.setToolTip("2段目ラベルを設定するグループ番号")
+        self.cat_group_title_id_spin.valueChanged.connect(self._on_group_title_id_changed)
+        self.cat_group_name_edit = QLineEdit()
+        self.cat_group_name_edit.setPlaceholderText("2段目ラベル名（例: 条件A）")
+        self.cat_group_name_edit.editingFinished.connect(self._on_group_title_committed)
+        self.cat_group_card.add_row(
+            "グループ名",
+            self.cat_group_title_id_spin,
+            self.cat_group_name_edit,
+            label_width=64,
+        )
+
+        self.cat_group_gap_spin = NoWheelDoubleSpinBox()
+        self.cat_group_gap_spin.setRange(0.0, 3.0)
+        self.cat_group_gap_spin.setDecimals(2)
+        self.cat_group_gap_spin.set_step_profile(0.2, fine=0.05, coarse=0.5)
+        self.cat_group_gap_spin.setFixedWidth(68)
+        self.cat_group_gap_spin.valueChanged.connect(self._on_category_group_options_changed)
+        self.cat_group_labels_check = QCheckBox("2段目ラベル")
+        self.cat_group_labels_check.toggled.connect(self._on_category_group_options_changed)
+        self.cat_group_divider_check = QCheckBox("ブラケット線")
+        self.cat_group_divider_check.toggled.connect(self._on_category_group_options_changed)
+        self.cat_group_card.add_row(
+            "間隔・表示",
+            ScrubLabel("群間", self.cat_group_gap_spin),
+            self.cat_group_gap_spin,
+            self.cat_group_labels_check,
+            self.cat_group_divider_check,
+            label_width=64,
+        )
+
+        self.cat_group_pad_spin = NoWheelDoubleSpinBox()
+        self.cat_group_pad_spin.setRange(0.0, 48.0)
+        self.cat_group_pad_spin.setDecimals(1)
+        self.cat_group_pad_spin.setSuffix("pt")
+        self.cat_group_pad_spin.set_step_profile(1.0, fine=0.5, coarse=4.0)
+        self.cat_group_pad_spin.setFixedWidth(72)
+        self.cat_group_pad_spin.valueChanged.connect(self._on_category_group_options_changed)
+        cat_group_hint = QLabel("同じ番号のカテゴリを自動で隣り合わせにまとめます")
+        cat_group_hint.setObjectName("mutedHint")
+        self.cat_group_card.add_row(
+            "余白",
+            ScrubLabel("ラベル間隔", self.cat_group_pad_spin),
+            self.cat_group_pad_spin,
+            cat_group_hint,
+            label_width=64,
+        )
+        bottom_layout.addWidget(self.cat_group_card)
+
+        # Canvas interaction & gap connection options (collapsed by default for table room)
+        self.opt_card = SectionCard("図上操作・欠損点の接続", collapsible=True, collapsed=True)
         self.pick_mode_check = QCheckBox("図上クリックで点を選択")
         self.pick_mode_check.setChecked(True)
         self.pick_mode_check.toggled.connect(self.point_pick_mode_changed)
         self.review_hidden_check = QCheckBox("非表示点を図上で確認 (×)")
         self.review_hidden_check.setChecked(True)
         self.review_hidden_check.toggled.connect(self.review_hidden_changed)
-        opt_card.add_row(
+        self.opt_card.add_row(
             "",
             self.pick_mode_check,
             self.review_hidden_check,
@@ -171,14 +284,21 @@ class DataPointsDialog(QDialog):
         self.connect_hidden_check.toggled.connect(self._on_connection_changed)
         self.connect_missing_check.toggled.connect(self._on_connection_changed)
         self.connection_style_combo.currentIndexChanged.connect(self._on_connection_changed)
-        opt_card.add_row(
+        self.opt_card.add_row(
             "",
             self.connect_hidden_check,
             self.connect_missing_check,
             self.connection_style_combo,
             label_width=0,
         )
-        root.addWidget(opt_card)
+        bottom_layout.addWidget(self.opt_card)
+        bottom_layout.addStretch(1)
+
+        self.body_splitter.addWidget(bottom_scroll)
+        self.body_splitter.setStretchFactor(0, 3)
+        self.body_splitter.setStretchFactor(1, 2)
+        self.body_splitter.setSizes([340, 210])
+        root.addWidget(self.body_splitter, stretch=1)
 
         # Footer
         footer = QHBoxLayout()
@@ -209,9 +329,9 @@ class DataPointsDialog(QDialog):
         if not self._positioned_once and anchor is not None:
             screen = anchor.screen() or QApplication.primaryScreen()
             avail = screen.availableGeometry() if screen is not None else None
-            target_w = max(430, self.minimumWidth())
-            max_h = int(avail.height() * 0.78) if avail is not None else 560
-            target_h = max(self.minimumHeight(), min(560, max_h))
+            target_w = max(470, self.minimumWidth())
+            max_h = int(avail.height() * 0.84) if avail is not None else 660
+            target_h = max(self.minimumHeight(), min(660, max_h))
             self.resize(target_w, target_h)
             frame = anchor.frameGeometry()
             x = frame.right() - target_w - 12
@@ -242,6 +362,11 @@ class DataPointsDialog(QDialog):
         if series_colors is not None:
             self._series_colors = dict(series_colors)
 
+        prev_view_key = self._last_view_key
+        prev_v_scroll = self.table.verticalScrollBar().value()
+        prev_h_scroll = self.table.horizontalScrollBar().value()
+        new_view_key: tuple[Any, ...] | None = None
+
         self._chart = chart
         self.setEnabled(chart is not None)
         self._syncing = True
@@ -250,6 +375,7 @@ class DataPointsDialog(QDialog):
             self.selector_combo.clear()
             self._cells.clear()
             self._row_categories = []
+            self._row_group_spins.clear()
             self.table.clear()
             self.table.setRowCount(0)
             self.table.setColumnCount(0)
@@ -269,9 +395,18 @@ class DataPointsDialog(QDialog):
 
             is_category = chart.x_mode == "category"
             self.compact_categories_btn.setVisible(is_category)
+            self.cat_group_card.setVisible(is_category)
             self.search_edit.setPlaceholderText(
                 "カテゴリ・値で絞り込み" if is_category else "X値・状態で絞り込み"
             )
+            self.cat_group_title_id_spin.setValue(self._active_group_title_id)
+            self.cat_group_name_edit.setText(
+                category_group_title(chart, self._group, self._active_group_title_id)
+            )
+            self.cat_group_gap_spin.setValue(float(chart.data.category_group_gap))
+            self.cat_group_labels_check.setChecked(bool(chart.data.category_group_labels_visible))
+            self.cat_group_divider_check.setChecked(bool(chart.data.category_group_divider_visible))
+            self.cat_group_pad_spin.setValue(float(chart.data.category_group_label_pad))
 
             if is_category:
                 groups = list(dict.fromkeys(category_group(chart, s) for s in chart.series))
@@ -287,6 +422,7 @@ class DataPointsDialog(QDialog):
                 show_selector = len(groups) > 1
                 self.selector_label.setVisible(show_selector)
                 self.selector_combo.setVisible(show_selector)
+                new_view_key = (id(chart), chart.x_mode, self._group)
                 self._populate_categories(chart, selected)
             else:
                 for s in chart.series:
@@ -304,6 +440,7 @@ class DataPointsDialog(QDialog):
                 self.selector_label.setText("系列")
                 self.selector_label.setVisible(True)
                 self.selector_combo.setVisible(True)
+                new_view_key = (id(chart), chart.x_mode, self._series_key)
                 self._populate_series(chart, selected)
 
             self.connect_hidden_check.setChecked(chart.data.connect_hidden_points)
@@ -317,6 +454,29 @@ class DataPointsDialog(QDialog):
         finally:
             self.table.setUpdatesEnabled(True)
             self._syncing = False
+            self._last_view_key = new_view_key
+            if (
+                new_view_key is not None
+                and prev_view_key == new_view_key
+                and (prev_v_scroll > 0 or prev_h_scroll > 0)
+            ):
+                self.table.updateGeometries()
+                self.table.verticalScrollBar().setValue(prev_v_scroll)
+                self.table.horizontalScrollBar().setValue(prev_h_scroll)
+                self._scroll_restore_token += 1
+                token = self._scroll_restore_token
+
+                def _reapply_scroll(
+                    expected_token: int = token,
+                    v_val: int = prev_v_scroll,
+                    h_val: int = prev_h_scroll,
+                ) -> None:
+                    if expected_token != self._scroll_restore_token:
+                        return
+                    self.table.verticalScrollBar().setValue(v_val)
+                    self.table.horizontalScrollBar().setValue(h_val)
+
+                QTimer.singleShot(0, _reapply_scroll)
         self._update_action_state()
 
     def _series_color(self, series: SeriesData) -> str:
@@ -340,6 +500,7 @@ class DataPointsDialog(QDialog):
             for col, text in enumerate(values):
                 self._cells[(row, col)] = (series, row)
                 item = QTableWidgetItem(text)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setToolTip(text)
                 if col == 0:
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -357,8 +518,10 @@ class DataPointsDialog(QDialog):
     def _populate_categories(self, chart: ChartModel, selected: set[str]) -> None:
         series_list = category_series(chart, self._group)
         self._row_categories = category_indices(chart, self._group, filtered=False)
-        self.table.setColumnCount(2 + len(series_list))
-        self.table.setHorizontalHeaderLabels(["表示", "カテゴリ"] + [s.name for s in series_list])
+        self.table.setColumnCount(3 + len(series_list))
+        self.table.setHorizontalHeaderLabels(
+            ["表示", "カテゴリ", "グループ"] + [s.name for s in series_list]
+        )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.setRowCount(len(self._row_categories))
         hidden_cats = set(chart.data.hidden_category_positions.get(self._group, []))
@@ -366,21 +529,47 @@ class DataPointsDialog(QDialog):
         for row, cat_idx in enumerate(self._row_categories):
             cat_hidden = cat_idx in hidden_cats
             check_item = QTableWidgetItem("")
-            check_item.setFlags(check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            check_item.setFlags(
+                (check_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                & ~Qt.ItemFlag.ItemIsEditable
+            )
             check_item.setCheckState(
                 Qt.CheckState.Unchecked if cat_hidden else Qt.CheckState.Checked
             )
-            check_item.setToolTip("カテゴリを表示／非表示（非表示にすると全系列でこの位置を詰めます）")
             self.table.setItem(row, 0, check_item)
 
             cat_text = str(category_label(chart, self._group, cat_idx))
             cat_item = QTableWidgetItem(cat_text)
-            cat_item.setToolTip(f"{cat_text} (位置: {cat_idx + 1})")
+            cat_item.setFlags(cat_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if cat_hidden:
                 cat_item.setForeground(muted)
             self.table.setItem(row, 1, cat_item)
 
-            for col, series in enumerate(series_list, start=2):
+            grp_item = QTableWidgetItem("")
+            grp_item.setFlags(grp_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, 2, grp_item)
+            grp_spin = NoWheelSpinBox()
+            grp_spin.setObjectName("tableGroupSpin")
+            grp_spin.setFixedHeight(26)
+            grp_spin.setRange(0, 12)
+            grp_spin.setSpecialValueText("なし")
+            grp_spin.set_step_profile(1, fine=1, coarse=2)
+            grp_spin.setToolTip("")
+            grp_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            grp_spin.setValue(category_group_id(chart, self._group, cat_idx))
+            grp_spin.valueChanged.connect(
+                lambda val, ci=cat_idx: self._on_row_group_spin_changed(ci, val)
+            )
+            cell_wrap = QWidget()
+            cell_wrap.setStyleSheet("background: transparent;")
+            wrap_layout = QHBoxLayout(cell_wrap)
+            wrap_layout.setContentsMargins(4, 4, 4, 4)
+            wrap_layout.setSpacing(0)
+            wrap_layout.addWidget(grp_spin)
+            self.table.setCellWidget(row, 2, cell_wrap)
+            self._row_group_spins[row] = grp_spin
+
+            for col, series in enumerate(series_list, start=3):
                 if cat_idx >= len(series.point_ids):
                     empty = QTableWidgetItem("—")
                     empty.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -393,12 +582,12 @@ class DataPointsDialog(QDialog):
                 y_text = f"{y_val:g}" if math.isfinite(y_val) else "空白"
                 is_hidden = point_id in chart.data.hidden_points
                 item = QTableWidgetItem(y_text)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setFlags(
+                    (item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    & ~Qt.ItemFlag.ItemIsEditable
+                )
                 item.setCheckState(
                     Qt.CheckState.Unchecked if is_hidden else Qt.CheckState.Checked
-                )
-                item.setToolTip(
-                    f"{series.name}\n{cat_text}\n{point_status(chart, series, cat_idx)}"
                 )
                 if cat_hidden or series.is_filtered or is_hidden or not math.isfinite(y_val):
                     item.setForeground(muted)
@@ -407,9 +596,16 @@ class DataPointsDialog(QDialog):
                     item.setSelected(True)
 
         self.table.setColumnWidth(0, 44)
-        self.table.setColumnWidth(1, 108)
-        for col, series in enumerate(series_list, start=2):
-            self.table.setColumnWidth(col, 98)
+        self.table.setColumnWidth(1, 100)
+        self.table.setColumnWidth(2, 88)
+        header_0 = self.table.horizontalHeaderItem(0)
+        if header_0 is not None:
+            header_0.setToolTip("チェックを外すと、そのカテゴリ行を全系列で非表示（詰め）にします")
+        header_2 = self.table.horizontalHeaderItem(2)
+        if header_2 is not None:
+            header_2.setToolTip("横軸グループ番号（なし / 1〜12）。同じ番号のカテゴリを自動で隣り合わせにまとめます")
+        for col, series in enumerate(series_list, start=3):
+            self.table.setColumnWidth(col, 94)
             header = self.table.horizontalHeaderItem(col)
             if header is not None:
                 header.setIcon(QIcon(color_dot_pixmap(self._series_color(series))))
@@ -548,8 +744,17 @@ class DataPointsDialog(QDialog):
             self.compact_categories_btn.setEnabled(
                 bool(fully_hidden_categories(self._chart, self._group))
             )
+            sel_rows = self.selected_category_rows()
+            self.cat_group_apply_btn.setEnabled(bool(sel_rows))
+            has_any_grp = bool(
+                self._chart.data.category_group_ids.get(self._group)
+                or self._chart.data.category_group_labels.get(self._group)
+            )
+            self.cat_group_clear_btn.setEnabled(bool(sel_rows) or has_any_grp)
         else:
             self.compact_categories_btn.setEnabled(False)
+            self.cat_group_apply_btn.setEnabled(False)
+            self.cat_group_clear_btn.setEnabled(False)
 
         single_hidden_id = (
             ids[0]
@@ -667,3 +872,92 @@ class DataPointsDialog(QDialog):
             self._chart.data.connect_hidden_points or self._chart.data.connect_missing_points
         )
         self.chart_edited.emit("欠損・非表示点の接続設定を変更")
+
+    def selected_category_rows(self) -> list[int]:
+        """Return sorted unique visible row indices selected in the table."""
+        sel_model = self.table.selectionModel()
+        if sel_model is None:
+            return []
+        rows = {
+            index.row()
+            for index in sel_model.selectedIndexes()
+            if not self.table.isRowHidden(index.row())
+        }
+        return sorted(rows)
+
+    def _on_row_group_spin_changed(self, cat_idx: int, value: int) -> None:
+        if self._syncing or self._chart is None:
+            return
+        gid = max(0, min(12, int(value)))
+        set_category_group_ids(self._chart, self._group, {cat_idx: gid})
+        if gid > 0:
+            self._active_group_title_id = gid
+        self.chart_edited.emit("カテゴリグループを変更")
+
+    def _on_group_title_id_changed(self, gid: int) -> None:
+        self._active_group_title_id = max(1, min(12, int(gid)))
+        if self._syncing or self._chart is None:
+            return
+        prev = self._syncing
+        self._syncing = True
+        try:
+            self.cat_group_name_edit.setText(
+                category_group_title(self._chart, self._group, self._active_group_title_id)
+            )
+        finally:
+            self._syncing = prev
+
+    def _on_group_title_committed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        gid = max(1, min(12, int(self.cat_group_title_id_spin.value())))
+        new_title = self.cat_group_name_edit.text().strip()
+        if new_title == category_group_title(self._chart, self._group, gid):
+            return
+        set_category_group_title(self._chart, self._group, gid, new_title)
+        self.chart_edited.emit("カテゴリグループ名を変更")
+
+    def _on_apply_category_group(self) -> None:
+        if self._chart is None or self._chart.x_mode != "category":
+            return
+        rows = self.selected_category_rows()
+        if not rows:
+            return
+        gid = max(0, min(12, int(self.cat_group_bulk_spin.value())))
+        mapping = {
+            self._row_categories[r]: gid
+            for r in rows
+            if 0 <= r < len(self._row_categories)
+        }
+        if not mapping:
+            return
+        set_category_group_ids(self._chart, self._group, mapping)
+        if gid > 0:
+            self._active_group_title_id = gid
+        self.chart_edited.emit("カテゴリグループを一括設定")
+
+    def _on_clear_category_group(self) -> None:
+        if self._chart is None or self._chart.x_mode != "category":
+            return
+        rows = self.selected_category_rows()
+        if rows:
+            targets = [
+                self._row_categories[r]
+                for r in rows
+                if 0 <= r < len(self._row_categories)
+            ]
+        else:
+            targets = list(self._row_categories)
+        if not targets:
+            return
+        set_category_group_ids(self._chart, self._group, {idx: 0 for idx in targets})
+        self.chart_edited.emit("カテゴリグループを解除")
+
+    def _on_category_group_options_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.data.category_group_gap = float(self.cat_group_gap_spin.value())
+        self._chart.data.category_group_labels_visible = self.cat_group_labels_check.isChecked()
+        self._chart.data.category_group_divider_visible = self.cat_group_divider_check.isChecked()
+        self._chart.data.category_group_label_pad = float(self.cat_group_pad_spin.value())
+        self.chart_edited.emit("カテゴリグループ設定を変更")

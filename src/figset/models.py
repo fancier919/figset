@@ -179,6 +179,13 @@ class DataSettings:
     category_end_index: int | None = None
     hidden_points: dict[str, dict[str, Any]] = field(default_factory=dict)
     hidden_category_positions: dict[str, list[int]] = field(default_factory=dict)
+    category_group_ids: dict[str, dict[str, int]] = field(default_factory=dict)
+    category_group_names: dict[str, dict[str, str]] = field(default_factory=dict)
+    category_group_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    category_group_gap: float = 0.6
+    category_group_labels_visible: bool = True
+    category_group_divider_visible: bool = True
+    category_group_label_pad: float = 6.0
     connect_hidden_points: bool = False
     connect_missing_points: bool = False
     date_encoding: str = "iso"
@@ -197,6 +204,8 @@ class DataSettings:
             self.category_end_index = max(int(self.category_end_index), 1)
             if self.category_end_index < self.category_start_index:
                 self.category_end_index = self.category_start_index
+        self.category_group_gap = max(0.0, min(3.0, float(self.category_group_gap)))
+        self.category_group_label_pad = max(0.0, min(48.0, float(self.category_group_label_pad)))
 
 
 @dataclass(slots=True)
@@ -359,6 +368,9 @@ class SeriesData:
     opacity: float = 1.0
     plot_order: int = 1
     bar_group: int = 1
+    bar_edge_visible: bool = False
+    bar_edge_color: str = "#1e293b"
+    bar_edge_width: float = 1.0
     layer: SeriesLayer = "normal"
     data_labels_visible: bool = False
     data_label_content: DataLabelContent = "y"
@@ -381,6 +393,13 @@ class SeriesData:
 
         self.y_values = [float("nan") if value is None else value for value in self.y_values]
         self.bar_group = max(1, min(8, int(self.bar_group)))
+        self.bar_edge_visible = bool(self.bar_edge_visible)
+        self.bar_edge_color = str(self.bar_edge_color or "#1e293b").strip() or "#1e293b"
+        try:
+            bew = float(self.bar_edge_width)
+            self.bar_edge_width = max(0.2, bew) if math.isfinite(bew) else 1.0
+        except (TypeError, ValueError):
+            self.bar_edge_width = 1.0
         valid_error_fields = set(ErrorBarSettings.__dataclass_fields__.keys())
         for attr in ("y_error_bars", "x_error_bars"):
             raw_err = getattr(self, attr)
