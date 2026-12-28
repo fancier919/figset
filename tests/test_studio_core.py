@@ -2730,8 +2730,8 @@ def create_plugin():
                 app.processEvents()
                 self.assertTrue(dlg.compact_categories_btn.isVisible())
                 # Hide both points in category index 1 ("B")
-                dlg.table.item(1, 3).setCheckState(Qt.CheckState.Unchecked)
                 dlg.table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+                dlg.table.item(1, 5).setCheckState(Qt.CheckState.Unchecked)
                 app.processEvents()
                 self.assertTrue(dlg.compact_categories_btn.isEnabled())
                 dlg.compact_categories_btn.click()
@@ -3686,7 +3686,9 @@ def create_plugin():
                 dlg = window.data_points_dialog
                 self.assertTrue(dlg.isVisible())
                 self.assertTrue(dlg.cat_group_card.isVisible())
-                self.assertEqual(dlg.table.horizontalHeaderItem(2).text(), "グループ")
+                self.assertEqual(dlg.table.horizontalHeaderItem(1).text(), "カテゴリ")
+                self.assertEqual(dlg.table.horizontalHeaderItem(2).text(), "表示名")
+                self.assertEqual(dlg.table.horizontalHeaderItem(3).text(), "グループ")
 
                 # Bulk assign rows 0-1 -> group ID 1 via spinbox + apply button
                 active_grp = dlg._group
@@ -3751,12 +3753,12 @@ def create_plugin():
                 self.assertEqual(dlg.body_splitter.orientation(), Qt.Orientation.Vertical)
                 self.assertEqual(dlg._row_group_spins[0].objectName(), "tableGroupSpin")
                 self.assertEqual(dlg._row_group_spins[0].toolTip(), "")
-                self.assertEqual(dlg.table.item(0, 2).toolTip(), "")
-                self.assertTrue(bool(dlg.table.horizontalHeaderItem(2).toolTip()))
+                self.assertEqual(dlg.table.item(0, 3).toolTip(), "")
+                self.assertTrue(bool(dlg.table.horizontalHeaderItem(3).toolTip()))
                 self.assertIn("QToolTip", window.styleSheet())
                 self.assertIn("background-color: #FFFFFF", window.styleSheet())
                 self.assertIn("color: #0F172A", window.styleSheet())
-                cell_wrap = dlg.table.cellWidget(0, 2)
+                cell_wrap = dlg.table.cellWidget(0, 3)
                 self.assertIsNotNone(cell_wrap)
                 assert cell_wrap is not None
                 self.assertGreater(cell_wrap.layout().contentsMargins().top(), 0)
@@ -3953,6 +3955,210 @@ def create_plugin():
                 window.redo()
                 app.processEvents()
                 self.assertAlmostEqual(doc.chart.series[0].bar_edge_width, 2.4)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+
+    def test_display_label_overrides_category_and_numeric_axes(self) -> None:
+        from figset.data_view import (
+            category_display_label,
+            replace_category_display_text,
+            set_category_group_ids,
+            set_category_group_title,
+            strip_category_prefix_from_group,
+        )
+
+        ensure_qapp()
+        canvas = ChartCanvas()
+
+        # 1) Category display label overrides & bulk transforms (A-100mm -> 100mm -> 100)
+        s = SeriesData(
+            key="s1",
+            name="Data",
+            chart_type="xlColumnClustered",
+            render_kind="column",
+            x_values=["A-100mm", "A-200mm", "B-100mm", "B-200mm"],
+            y_values=[10.0, 20.0, 15.0, 25.0],
+        )
+        cat_chart = ChartModel(
+            chart_type="column",
+            x_mode="category",
+            coordinate_mode="category_x",
+            series=[s],
+        )
+        set_category_group_ids(cat_chart, "xlPrimary", {0: 1, 1: 1, 2: 2, 3: 2})
+        set_category_group_title(cat_chart, "xlPrimary", 1, "A")
+        set_category_group_title(cat_chart, "xlPrimary", 2, "B")
+
+        changed = strip_category_prefix_from_group(cat_chart, "xlPrimary", [0, 1, 2, 3])
+        self.assertEqual(changed, 4)
+        self.assertEqual(
+            [category_display_label(cat_chart, "xlPrimary", i) for i in range(4)],
+            ["100mm", "200mm", "100mm", "200mm"],
+        )
+        # Source data remains completely untouched
+        self.assertEqual(s.x_values, ["A-100mm", "A-200mm", "B-100mm", "B-200mm"])
+
+        replaced = replace_category_display_text(cat_chart, "xlPrimary", [0, 1, 2, 3], "mm", "")
+        self.assertEqual(replaced, 4)
+        canvas.plot_chart(cat_chart)
+        self.assertEqual(
+            [t.get_text() for t in canvas.axes.get_xticklabels()],
+            ["100", "200", "100", "200"],
+        )
+        grp_texts = [
+            t.get_text()
+            for t in canvas.axes.texts
+            if t.get_gid() and t.get_gid().startswith("category_group_label_xlPrimary_")
+        ]
+        self.assertEqual(grp_texts, ["A", "B"])
+
+        # AppState round-trip for category display labels
+        restored_cat = chart_from_app_state(json.loads(json.dumps(chart_to_app_state(cat_chart))))
+        self.assertEqual(
+            [category_display_label(restored_cat, "xlPrimary", i) for i in range(4)],
+            ["100", "200", "100", "200"],
+        )
+
+        # 2) Numeric axis tick label overrides
+        num_chart = ChartModel(
+            chart_type="scatter",
+            x_mode="value",
+            coordinate_mode="xy",
+            y_axis=AxisSettings(
+                minimum=0.0,
+                maximum=100.0,
+                major_unit=20.0,
+                tick_label_overrides={"0": "基準", "100": "MAX"},
+            ),
+            series=[
+                SeriesData(
+                    key="n1",
+                    name="Num",
+                    chart_type="xlXYScatterLines",
+                    render_kind="line",
+                    x_values=[1.0, 2.0, 3.0],
+                    y_values=[0.0, 50.0, 100.0],
+                )
+            ],
+        )
+        canvas.plot_chart(num_chart)
+        canvas.draw()
+        y_tick_labels = [t.get_text() for t in canvas.axes.get_yticklabels()]
+        self.assertIn("基準", y_tick_labels)
+        self.assertIn("MAX", y_tick_labels)
+        self.assertIn("20", y_tick_labels)
+        self.assertEqual(canvas.axis_tick_values("y_primary"), [0.0, 20.0, 40.0, 60.0, 80.0, 100.0])
+
+        # AppState round-trip & legacy fallback for numeric tick overrides
+        encoded_num = json.dumps(chart_to_app_state(num_chart))
+        restored_num = chart_from_app_state(json.loads(encoded_num))
+        self.assertEqual(
+            restored_num.y_axis.tick_label_overrides,
+            {"0": "基準", "100": "MAX"},
+        )
+        legacy_num = json.loads(encoded_num)
+        legacy_num["Chart"]["axes"]["y_primary"].pop("tick_label_overrides", None)
+        legacy_num["Chart"]["data"].pop("category_display_labels", None)
+        legacy_restored = chart_from_app_state(legacy_num)
+        self.assertEqual(legacy_restored.y_axis.tick_label_overrides, {})
+        self.assertEqual(legacy_restored.data.category_display_labels, {})
+
+        # 3) GUI: DataPointsDialog inline edit & bulk buttons + AxisDetailDialog override table + Undo/Redo
+        app = ensure_qapp()
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+
+                # Category UI
+                doc.chart = cat_chart
+                doc.chart.data.category_display_labels.clear()
+                doc.visible_series = {"s1"}
+                window._refresh_all_ui()
+                window.act_data_points.setChecked(True)
+                app.processEvents()
+                dlg = window.data_points_dialog
+                self.assertTrue(dlg.cat_label_card.isVisible())
+                dlg.cat_label_card._header_btn.setChecked(True)
+                # Column 1 (カテゴリ) is strictly read-only and always keeps the original label
+                self.assertFalse(bool(dlg.table.item(0, 1).flags() & Qt.ItemFlag.ItemIsEditable))
+                self.assertTrue(bool(dlg.table.item(0, 2).flags() & Qt.ItemFlag.ItemIsEditable))
+                self.assertEqual(dlg.table.item(0, 1).text(), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 2).text(), "")
+
+                dlg.strip_group_prefix_btn.click()
+                app.processEvents()
+                self.assertEqual(category_display_label(doc.chart, "xlPrimary", 0), "100mm")
+                self.assertEqual(dlg.table.item(0, 1).text(), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 2).text(), "100mm")
+
+                dlg.cat_find_edit.setText("mm")
+                dlg.cat_replace_edit.setText("")
+                dlg.cat_replace_btn.click()
+                app.processEvents()
+                self.assertEqual(category_display_label(doc.chart, "xlPrimary", 0), "100")
+                self.assertEqual(dlg.table.item(0, 1).text(), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 2).text(), "100")
+
+                dlg.table.item(0, 2).setText("基準点")
+                app.processEvents()
+                self.assertEqual(category_display_label(doc.chart, "xlPrimary", 0), "基準点")
+                self.assertEqual(dlg.table.item(0, 1).text(), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 2).text(), "基準点")
+
+                dlg.reset_cat_labels_btn.click()
+                app.processEvents()
+                self.assertEqual(category_display_label(doc.chart, "xlPrimary", 0), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 1).text(), "A-100mm")
+                self.assertEqual(dlg.table.item(0, 2).text(), "")
+                window.data_points_dialog.hide()
+
+                # AxisDetailDialog redirect on category axis
+                window.open_axis_detail_dialog("x_primary")
+                app.processEvents()
+                adlg = window.axis_detail_dialog
+                adlg.tick_override_card._header_btn.setChecked(True)
+                app.processEvents()
+                self.assertTrue(adlg.cat_tick_hint_row.isVisible())
+                self.assertFalse(adlg.num_tick_override_widget.isVisible())
+
+                # Numeric UI
+                doc.chart = num_chart
+                doc.chart.y_axis.tick_label_overrides = {}
+                doc.visible_series = {"n1"}
+                window._refresh_all_ui()
+                window.open_axis_detail_dialog("y_primary")
+                adlg.tick_override_card._header_btn.setChecked(True)
+                window._flush_pending_redraw()
+                app.processEvents()
+                self.assertFalse(adlg.cat_tick_hint_row.isVisible())
+                self.assertTrue(adlg.num_tick_override_widget.isVisible())
+
+                adlg.load_ticks_btn.click()
+                app.processEvents()
+                self.assertEqual(adlg.tick_override_table.rowCount(), 6)
+                adlg.tick_override_table.item(0, 1).setText("下限")
+                window._flush_pending_redraw()
+                self.assertEqual(doc.chart.y_axis.tick_label_overrides, {"0": "下限"})
+
+                window.undo()
+                app.processEvents()
+                self.assertEqual(doc.chart.y_axis.tick_label_overrides, {})
+                window.redo()
+                app.processEvents()
+                self.assertEqual(doc.chart.y_axis.tick_label_overrides, {"0": "下限"})
+
+                adlg.clear_tick_overrides_btn.click()
+                app.processEvents()
+                self.assertEqual(doc.chart.y_axis.tick_label_overrides, {})
             finally:
                 window.close()
                 window.deleteLater()

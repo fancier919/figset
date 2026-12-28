@@ -56,6 +56,89 @@ def category_label(chart: ChartModel, group: str, index: int) -> Any:
     return index + 1
 
 
+def category_display_label(chart: ChartModel, group: str, index: int) -> Any:
+    """Return display-only overridden category text if set, else source label."""
+    override_map = chart.data.category_display_labels.get(group)
+    if isinstance(override_map, dict):
+        override = override_map.get(str(index))
+        if isinstance(override, str) and override.strip() != "":
+            return override
+    return category_label(chart, group, index)
+
+
+def has_category_display_override(chart: ChartModel, group: str, index: int) -> bool:
+    override_map = chart.data.category_display_labels.get(group)
+    return isinstance(override_map, dict) and str(index) in override_map
+
+
+def set_category_display_labels(
+    chart: ChartModel,
+    group: str,
+    mapping: dict[int, str | None],
+) -> None:
+    """Set or clear display-only category label overrides without touching source data."""
+    current = dict(chart.data.category_display_labels.get(group, {}))
+    for cat_index, raw_text in mapping.items():
+        key = str(int(cat_index))
+        original = str(category_label(chart, group, int(cat_index)))
+        if raw_text is None or str(raw_text).strip() == "" or str(raw_text) == original:
+            current.pop(key, None)
+        else:
+            current[key] = str(raw_text)
+    if current:
+        chart.data.category_display_labels[group] = current
+    else:
+        chart.data.category_display_labels.pop(group, None)
+
+
+_CATEGORY_PREFIX_SEPARATORS = "-_:/ \u3000\uff0d\u2014\u30fb"
+
+
+def strip_category_prefix_from_group(
+    chart: ChartModel,
+    group: str,
+    indices: list[int],
+) -> int:
+    """Strip each category's parent group name prefix from its display label."""
+    updates: dict[int, str | None] = {}
+    for idx in indices:
+        grp_title = category_group_name(chart, group, idx)
+        if not grp_title:
+            continue
+        cur = str(category_display_label(chart, group, idx))
+        if not cur.startswith(grp_title):
+            continue
+        remainder = cur[len(grp_title):].lstrip(_CATEGORY_PREFIX_SEPARATORS)
+        if remainder and remainder != cur:
+            updates[idx] = remainder
+    if updates:
+        set_category_display_labels(chart, group, updates)
+    return len(updates)
+
+
+def replace_category_display_text(
+    chart: ChartModel,
+    group: str,
+    indices: list[int],
+    find_text: str,
+    replace_text: str,
+) -> int:
+    """Find/replace text in category display labels for the given indices."""
+    if not find_text:
+        return 0
+    updates: dict[int, str | None] = {}
+    for idx in indices:
+        cur = str(category_display_label(chart, group, idx))
+        if find_text not in cur:
+            continue
+        updated = cur.replace(find_text, replace_text).strip()
+        if updated and updated != cur:
+            updates[idx] = updated
+    if updates:
+        set_category_display_labels(chart, group, updates)
+    return len(updates)
+
+
 def _legacy_label_maps(chart: ChartModel, group: str) -> tuple[dict[str, int], dict[int, str]]:
     """Build deterministic (label->id, id->label) maps from legacy string labels."""
     legacy = chart.data.category_group_labels.get(group)

@@ -182,6 +182,7 @@ class DataSettings:
     category_group_ids: dict[str, dict[str, int]] = field(default_factory=dict)
     category_group_names: dict[str, dict[str, str]] = field(default_factory=dict)
     category_group_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    category_display_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     category_group_gap: float = 0.6
     category_group_labels_visible: bool = True
     category_group_divider_visible: bool = True
@@ -276,6 +277,7 @@ class AxisSettings:
     decimal_places: int | None = None
     thousands_separator: bool = False
     log_label_style: AxisLogLabelStyle = "auto"
+    tick_label_overrides: dict[str, str] = field(default_factory=dict)
     axis_line_visible: bool = True
     tick_marks_visible: bool = True
     tick_labels_visible: bool = True

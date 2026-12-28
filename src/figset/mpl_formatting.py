@@ -13,6 +13,27 @@ from matplotlib.lines import Line2D
 from .models import AxisSettings, SeriesData
 
 
+def resolve_tick_label_override(
+    value: float,
+    formatted: str,
+    overrides: dict[str, str],
+) -> str | None:
+    """Return custom display text matching a tick value or formatted string."""
+    if not overrides:
+        return None
+    if formatted in overrides:
+        return overrides[formatted]
+    for raw_key, replacement in overrides.items():
+        try:
+            k_val = float(str(raw_key).strip())
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(k_val) and math.isfinite(value):
+            if abs(value - k_val) <= max(1e-9, abs(k_val) * 1e-6):
+                return replacement
+    return None
+
+
 def needs_custom_number_format(
     axis_settings: AxisSettings,
     scale: str,
@@ -27,6 +48,7 @@ def needs_custom_number_format(
             axis_settings.thousands_separator,
             axis_settings.number_format != "auto",
             scale == "log" and axis_settings.log_label_style != "auto",
+            bool(axis_settings.tick_label_overrides),
         )
     )
 
@@ -42,7 +64,18 @@ def format_tick_label(
     if not math.isfinite(value):
         return ""
     if scale == "log" and axis_settings.log_label_style == "power":
-        return format_power_label(value)
+        base_text = format_power_label(value)
+        override = resolve_tick_label_override(value, base_text, axis_settings.tick_label_overrides)
+        return override if override is not None else base_text
+    if (
+        scale == "log"
+        and axis_settings.log_label_style == "auto"
+        and axis_settings.number_format == "auto"
+        and axis_settings.tick_label_overrides
+    ):
+        base_text = format_power_label(value)
+        override = resolve_tick_label_override(value, base_text, axis_settings.tick_label_overrides)
+        return override if override is not None else base_text
 
     factor = display_unit_factor(axis_settings.display_unit)
     scaled = value / factor
@@ -65,7 +98,8 @@ def format_tick_label(
         text += "%"
     if axis_settings.unit_suffix:
         text += axis_settings.unit_suffix
-    return text
+    override = resolve_tick_label_override(value, text, axis_settings.tick_label_overrides)
+    return override if override is not None else text
 
 
 def format_number_value(

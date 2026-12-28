@@ -28,6 +28,7 @@ from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QSizePolicy
 
 from .data_view import (
+    category_display_label,
     category_group,
     category_group_runs,
     category_indices,
@@ -66,6 +67,7 @@ from .mpl_formatting import (
     needs_custom_number_format,
     nice_limits,
     numeric_values,
+    resolve_tick_label_override,
     rubberband_fraction,
     sample_style_from_handle,
     series_zorder,
@@ -454,7 +456,7 @@ class ChartCanvas(FigureCanvas):
             positions = category_positions_for_indices(chart, group, indices)
             self._apply_category_labels(
                 chart, chart.chart_type, axes, positions, positions,
-                [category_label(chart, group, i) for i in indices],
+                [category_display_label(chart, group, i) for i in indices],
             )
             self._draw_category_group_labels(
                 chart, key, axes, group, indices, positions,
@@ -1794,7 +1796,7 @@ class ChartCanvas(FigureCanvas):
         axis_name = axis_dimension(axis_key)
         is_secondary = axis_key.endswith("_secondary")
         first_labels = [
-            format_data_label_value(category_label(chart, group, i))
+            format_data_label_value(category_display_label(chart, group, i))
             for i in indices
         ]
         fs = max(4.0, float(axis_settings.tick_label_size))
@@ -4430,6 +4432,13 @@ class ChartCanvas(FigureCanvas):
 
         axes = self.axis_axes[axis_key]
         axis_name = axis_dimension(axis_key)
+        if self._chart_model is not None and self._chart_model.x_mode == "category":
+            is_cat_axis = (
+                (self._chart_model.chart_type == "bar" and axis_name == "y")
+                or (self._chart_model.chart_type != "bar" and axis_name == "x")
+            )
+            if is_cat_axis:
+                return
         scale = axes.get_xscale() if axis_name == "x" else axes.get_yscale()
         is_stacked100_pct = (
             self._chart_model is not None
@@ -4448,7 +4457,16 @@ class ChartCanvas(FigureCanvas):
         if is_stacked100_pct:
             def _format_stacked100(value: float, pos: int) -> str:
                 text = format_tick_label(value, pos, axis_settings, scale)
-                return f"{text}%" if text else ""
+                base_override = resolve_tick_label_override(
+                    value, text, axis_settings.tick_label_overrides
+                )
+                if base_override is not None:
+                    return base_override
+                formatted = f"{text}%" if text else ""
+                pct_override = resolve_tick_label_override(
+                    value, formatted, axis_settings.tick_label_overrides
+                )
+                return pct_override if pct_override is not None else formatted
 
             formatter = FuncFormatter(_format_stacked100)
         else:
@@ -5321,3 +5339,25 @@ class ChartCanvas(FigureCanvas):
         if minor_interval is None and major_interval is not None:
             minor_interval = major_interval / 5.0
         return major_interval, minor_interval
+
+    def axis_tick_values(self, axis_key: str) -> list[float]:
+        """Return currently displayed major tick positions within axis limits."""
+        axes = self.axis_axes.get(axis_key, self.axes)
+        axis_name = axis_dimension(axis_key)
+        mpl_axis = axes.xaxis if axis_name == "x" else axes.yaxis
+        lo, hi = self.axis_limits(axis_key)
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            return []
+        lo_f, hi_f = min(lo, hi), max(lo, hi)
+        eps = abs(hi_f - lo_f) * 1e-6 + 1e-9
+        seen: list[float] = []
+        for raw in mpl_axis.get_majorticklocs():
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(val) or val < lo_f - eps or val > hi_f + eps:
+                continue
+            if not any(abs(val - prev) <= eps for prev in seen):
+                seen.append(val)
+        return sorted(seen)

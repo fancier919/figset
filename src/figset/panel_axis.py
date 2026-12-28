@@ -7,6 +7,7 @@ from typing import Callable
 
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QDialog,
@@ -17,6 +18,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -813,10 +816,12 @@ class AxisDetailDialog(QDialog):
 
     chart_edited = Signal(str)
     axis_selected = Signal(str)
+    open_category_labels_requested = Signal()
 
     def __init__(
         self,
         intervals_provider: Callable[[str], tuple[float | None, float | None] | None] | None = None,
+        ticks_provider: Callable[[str], list[float]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -831,6 +836,7 @@ class AxisDetailDialog(QDialog):
         self._axis_key = "y_primary"
         self._syncing = False
         self._intervals_provider = intervals_provider
+        self._ticks_provider = ticks_provider
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -973,6 +979,64 @@ class AxisDetailDialog(QDialog):
             label_width=68,
         )
         body_layout.addWidget(line_card)
+
+        # Card 4: Display-only tick / category label overrides
+        self.tick_override_card = SectionCard(
+            "目盛ラベル上書き（表示のみ）",
+            collapsible=True,
+            collapsed=True,
+        )
+        self.cat_tick_hint_row = QWidget()
+        cat_hint_layout = QHBoxLayout(self.cat_tick_hint_row)
+        cat_hint_layout.setContentsMargins(0, 0, 0, 0)
+        cat_hint_layout.setSpacing(6)
+        cat_hint_lbl = QLabel("カテゴリ軸の表示名はデータ点画面で編集します")
+        cat_hint_lbl.setObjectName("mutedHint")
+        self.open_cat_labels_btn = QPushButton("カテゴリ表示名を編集...")
+        self.open_cat_labels_btn.setObjectName("subtleChip")
+        self.open_cat_labels_btn.clicked.connect(self.open_category_labels_requested)
+        cat_hint_layout.addWidget(cat_hint_lbl, stretch=1)
+        cat_hint_layout.addWidget(self.open_cat_labels_btn)
+        self.tick_override_card.add_widget(self.cat_tick_hint_row)
+
+        self.num_tick_override_widget = QWidget()
+        num_ov_layout = QVBoxLayout(self.num_tick_override_widget)
+        num_ov_layout.setContentsMargins(0, 0, 0, 0)
+        num_ov_layout.setSpacing(6)
+
+        ov_toolbar = QHBoxLayout()
+        ov_toolbar.setContentsMargins(0, 0, 0, 0)
+        ov_toolbar.setSpacing(6)
+        self.load_ticks_btn = QPushButton("現在の目盛を読込")
+        self.load_ticks_btn.setObjectName("subtleChip")
+        self.load_ticks_btn.clicked.connect(self._on_load_current_ticks)
+        self.add_tick_override_btn = QPushButton("＋行")
+        self.add_tick_override_btn.setObjectName("subtleChip")
+        self.add_tick_override_btn.clicked.connect(self._on_add_tick_override_row)
+        self.clear_tick_overrides_btn = QPushButton("リセット")
+        self.clear_tick_overrides_btn.setObjectName("subtleChip")
+        self.clear_tick_overrides_btn.clicked.connect(self._on_clear_tick_overrides)
+        ov_toolbar.addWidget(self.load_ticks_btn)
+        ov_toolbar.addWidget(self.add_tick_override_btn)
+        ov_toolbar.addStretch(1)
+        ov_toolbar.addWidget(self.clear_tick_overrides_btn)
+        num_ov_layout.addLayout(ov_toolbar)
+
+        self.tick_override_table = QTableWidget(0, 2)
+        self.tick_override_table.setHorizontalHeaderLabels(["元の目盛値", "表示テキスト"])
+        self.tick_override_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        self.tick_override_table.setAlternatingRowColors(True)
+        self.tick_override_table.setFixedHeight(130)
+        self.tick_override_table.verticalHeader().hide()
+        self.tick_override_table.horizontalHeader().setStretchLastSection(True)
+        self.tick_override_table.setColumnWidth(0, 110)
+        self.tick_override_table.itemChanged.connect(self._on_tick_override_item_changed)
+        num_ov_layout.addWidget(self.tick_override_table)
+        self.tick_override_card.add_widget(self.num_tick_override_widget)
+        body_layout.addWidget(self.tick_override_card)
         body_layout.addStretch(1)
 
         # Footer row
@@ -1050,9 +1114,97 @@ class AxisDetailDialog(QDialog):
             self.tick_line_width_spin.setValue(float(axis.tick_line_width))
             self.tick_label_color_btn.set_color(axis.tick_label_color)
             self.axis_label_color_btn.set_color(axis.axis_label_color)
+
+            is_cat_axis = chart.x_mode == "category" and (
+                (chart.chart_type == "bar" and self._axis_key.startswith("y_"))
+                or (chart.chart_type != "bar" and self._axis_key.startswith("x_"))
+            )
+            self.cat_tick_hint_row.setVisible(is_cat_axis)
+            self.num_tick_override_widget.setVisible(not is_cat_axis)
+            self._populate_tick_overrides_table(axis.tick_label_overrides)
         finally:
             self._syncing = False
         self.refresh_resolved_auto_values()
+
+    def _populate_tick_overrides_table(self, overrides: dict[str, str]) -> None:
+        self.tick_override_table.setRowCount(0)
+        for row, (key, text) in enumerate(overrides.items()):
+            self.tick_override_table.insertRow(row)
+            self.tick_override_table.setItem(row, 0, QTableWidgetItem(str(key)))
+            self.tick_override_table.setItem(row, 1, QTableWidgetItem(str(text)))
+        self.clear_tick_overrides_btn.setEnabled(bool(overrides))
+
+    def _on_load_current_ticks(self) -> None:
+        axis = self._current_axis()
+        if axis is None or self._ticks_provider is None:
+            return
+        ticks = self._ticks_provider(self._axis_key)
+        if not ticks:
+            return
+        existing = dict(axis.tick_label_overrides)
+        self._syncing = True
+        try:
+            self.tick_override_table.setRowCount(0)
+            used_keys: set[str] = set()
+            for tick in ticks:
+                key = f"{tick:g}"
+                used_keys.add(key)
+                row = self.tick_override_table.rowCount()
+                self.tick_override_table.insertRow(row)
+                self.tick_override_table.setItem(row, 0, QTableWidgetItem(key))
+                self.tick_override_table.setItem(row, 1, QTableWidgetItem(existing.get(key, "")))
+            for key, text in existing.items():
+                if key not in used_keys:
+                    row = self.tick_override_table.rowCount()
+                    self.tick_override_table.insertRow(row)
+                    self.tick_override_table.setItem(row, 0, QTableWidgetItem(str(key)))
+                    self.tick_override_table.setItem(row, 1, QTableWidgetItem(str(text)))
+        finally:
+            self._syncing = False
+
+    def _on_add_tick_override_row(self) -> None:
+        self._syncing = True
+        try:
+            row = self.tick_override_table.rowCount()
+            self.tick_override_table.insertRow(row)
+            self.tick_override_table.setItem(row, 0, QTableWidgetItem(""))
+            self.tick_override_table.setItem(row, 1, QTableWidgetItem(""))
+        finally:
+            self._syncing = False
+        self.tick_override_table.setCurrentCell(row, 0)
+
+    def _on_tick_override_item_changed(self, _item: QTableWidgetItem) -> None:
+        if self._syncing:
+            return
+        axis = self._current_axis()
+        if axis is None:
+            return
+        new_overrides: dict[str, str] = {}
+        for row in range(self.tick_override_table.rowCount()):
+            k_item = self.tick_override_table.item(row, 0)
+            v_item = self.tick_override_table.item(row, 1)
+            key = k_item.text().strip() if k_item is not None else ""
+            val = v_item.text() if v_item is not None else ""
+            if key and val.strip():
+                new_overrides[key] = val
+        if new_overrides == axis.tick_label_overrides:
+            return
+        axis.tick_label_overrides = new_overrides
+        self.clear_tick_overrides_btn.setEnabled(bool(new_overrides))
+        self.chart_edited.emit("目盛表示ラベルを変更")
+
+    def _on_clear_tick_overrides(self) -> None:
+        axis = self._current_axis()
+        if axis is None:
+            return
+        axis.tick_label_overrides = {}
+        self._syncing = True
+        try:
+            self.tick_override_table.setRowCount(0)
+            self.clear_tick_overrides_btn.setEnabled(False)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("目盛表示ラベルをリセット")
 
     def refresh_resolved_auto_values(self) -> None:
         if self._chart is None:

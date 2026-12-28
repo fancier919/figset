@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .data_view import (
+    category_display_label,
     category_group,
     category_group_id,
     category_group_title,
@@ -32,11 +33,15 @@ from .data_view import (
     category_label,
     category_series,
     fully_hidden_categories,
+    has_category_display_override,
     point_status,
+    replace_category_display_text,
     set_categories_visible,
+    set_category_display_labels,
     set_category_group_ids,
     set_category_group_title,
     set_points_visible,
+    strip_category_prefix_from_group,
 )
 from .models import ChartModel, SeriesData
 from .widgets import (
@@ -147,7 +152,10 @@ class DataPointsDialog(QDialog):
 
         # Point table
         self.table = QTableWidget()
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -260,6 +268,38 @@ class DataPointsDialog(QDialog):
             label_width=64,
         )
         bottom_layout.addWidget(self.cat_group_card)
+
+        # Category display-label bulk transforms (collapsible, shown only in category mode)
+        self.cat_label_card = SectionCard("カテゴリ表示名の一括変換", collapsible=True, collapsed=True)
+        self.strip_group_prefix_btn = QPushButton("先頭のグループ名を削除")
+        self.strip_group_prefix_btn.setObjectName("subtleChip")
+        self.strip_group_prefix_btn.setToolTip("例: グループ「A」の「A-100mm」→「100mm」")
+        self.strip_group_prefix_btn.clicked.connect(self._on_strip_group_prefix)
+        self.reset_cat_labels_btn = QPushButton("元の表示名に戻す")
+        self.reset_cat_labels_btn.setObjectName("subtleChip")
+        self.reset_cat_labels_btn.clicked.connect(self._on_reset_cat_labels)
+        self.cat_label_card.add_row(
+            "変換",
+            self.strip_group_prefix_btn,
+            self.reset_cat_labels_btn,
+            label_width=44,
+        )
+
+        self.cat_find_edit = QLineEdit()
+        self.cat_find_edit.setPlaceholderText("検索 (例: mm)")
+        self.cat_replace_edit = QLineEdit()
+        self.cat_replace_edit.setPlaceholderText("置換後 (空欄で削除)")
+        self.cat_replace_btn = QPushButton("置換")
+        self.cat_replace_btn.setObjectName("subtleChip")
+        self.cat_replace_btn.clicked.connect(self._on_replace_cat_labels)
+        self.cat_label_card.add_row(
+            "置換",
+            self.cat_find_edit,
+            self.cat_replace_edit,
+            self.cat_replace_btn,
+            label_width=44,
+        )
+        bottom_layout.addWidget(self.cat_label_card)
 
         # Canvas interaction & gap connection options (collapsed by default for table room)
         self.opt_card = SectionCard("図上操作・欠損点の接続", collapsible=True, collapsed=True)
@@ -396,6 +436,7 @@ class DataPointsDialog(QDialog):
             is_category = chart.x_mode == "category"
             self.compact_categories_btn.setVisible(is_category)
             self.cat_group_card.setVisible(is_category)
+            self.cat_label_card.setVisible(is_category)
             self.search_edit.setPlaceholderText(
                 "カテゴリ・値で絞り込み" if is_category else "X値・状態で絞り込み"
             )
@@ -518,13 +559,14 @@ class DataPointsDialog(QDialog):
     def _populate_categories(self, chart: ChartModel, selected: set[str]) -> None:
         series_list = category_series(chart, self._group)
         self._row_categories = category_indices(chart, self._group, filtered=False)
-        self.table.setColumnCount(3 + len(series_list))
+        self.table.setColumnCount(4 + len(series_list))
         self.table.setHorizontalHeaderLabels(
-            ["表示", "カテゴリ", "グループ"] + [s.name for s in series_list]
+            ["表示", "カテゴリ", "表示名", "グループ"] + [s.name for s in series_list]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.setRowCount(len(self._row_categories))
         hidden_cats = set(chart.data.hidden_category_positions.get(self._group, []))
+        override_map = chart.data.category_display_labels.get(self._group, {})
         muted = QColor("#94A3B8")
         for row, cat_idx in enumerate(self._row_categories):
             cat_hidden = cat_idx in hidden_cats
@@ -538,16 +580,25 @@ class DataPointsDialog(QDialog):
             )
             self.table.setItem(row, 0, check_item)
 
-            cat_text = str(category_label(chart, self._group, cat_idx))
-            cat_item = QTableWidgetItem(cat_text)
+            orig_text = str(category_label(chart, self._group, cat_idx))
+            cat_item = QTableWidgetItem(orig_text)
             cat_item.setFlags(cat_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if cat_hidden:
                 cat_item.setForeground(muted)
             self.table.setItem(row, 1, cat_item)
 
+            override_text = str(override_map.get(str(cat_idx), "")) if isinstance(override_map, dict) else ""
+            disp_item = QTableWidgetItem(override_text)
+            disp_item.setFlags(disp_item.flags() | Qt.ItemFlag.ItemIsEditable)
+            if cat_hidden:
+                disp_item.setForeground(muted)
+            elif override_text:
+                disp_item.setForeground(QColor("#1D4ED8"))
+            self.table.setItem(row, 2, disp_item)
+
             grp_item = QTableWidgetItem("")
             grp_item.setFlags(grp_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(row, 2, grp_item)
+            self.table.setItem(row, 3, grp_item)
             grp_spin = NoWheelSpinBox()
             grp_spin.setObjectName("tableGroupSpin")
             grp_spin.setFixedHeight(26)
@@ -566,10 +617,10 @@ class DataPointsDialog(QDialog):
             wrap_layout.setContentsMargins(4, 4, 4, 4)
             wrap_layout.setSpacing(0)
             wrap_layout.addWidget(grp_spin)
-            self.table.setCellWidget(row, 2, cell_wrap)
+            self.table.setCellWidget(row, 3, cell_wrap)
             self._row_group_spins[row] = grp_spin
 
-            for col, series in enumerate(series_list, start=3):
+            for col, series in enumerate(series_list, start=4):
                 if cat_idx >= len(series.point_ids):
                     empty = QTableWidgetItem("—")
                     empty.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -596,16 +647,20 @@ class DataPointsDialog(QDialog):
                     item.setSelected(True)
 
         self.table.setColumnWidth(0, 44)
-        self.table.setColumnWidth(1, 100)
+        self.table.setColumnWidth(1, 98)
         self.table.setColumnWidth(2, 88)
+        self.table.setColumnWidth(3, 88)
         header_0 = self.table.horizontalHeaderItem(0)
         if header_0 is not None:
             header_0.setToolTip("チェックを外すと、そのカテゴリ行を全系列で非表示（詰め）にします")
         header_2 = self.table.horizontalHeaderItem(2)
         if header_2 is not None:
-            header_2.setToolTip("横軸グループ番号（なし / 1〜12）。同じ番号のカテゴリを自動で隣り合わせにまとめます")
-        for col, series in enumerate(series_list, start=3):
-            self.table.setColumnWidth(col, 94)
+            header_2.setToolTip("ダブルクリックで表示名だけ上書きできます（空欄のときは元のカテゴリ名を表示）")
+        header_3 = self.table.horizontalHeaderItem(3)
+        if header_3 is not None:
+            header_3.setToolTip("横軸グループ番号（なし / 1〜12）。同じ番号のカテゴリを自動で隣り合わせにまとめます")
+        for col, series in enumerate(series_list, start=4):
+            self.table.setColumnWidth(col, 92)
             header = self.table.horizontalHeaderItem(col)
             if header is not None:
                 header.setIcon(QIcon(color_dot_pixmap(self._series_color(series))))
@@ -751,10 +806,13 @@ class DataPointsDialog(QDialog):
                 or self._chart.data.category_group_labels.get(self._group)
             )
             self.cat_group_clear_btn.setEnabled(bool(sel_rows) or has_any_grp)
+            has_any_override = bool(self._chart.data.category_display_labels.get(self._group))
+            self.reset_cat_labels_btn.setEnabled(bool(sel_rows) or has_any_override)
         else:
             self.compact_categories_btn.setEnabled(False)
             self.cat_group_apply_btn.setEnabled(False)
             self.cat_group_clear_btn.setEnabled(False)
+            self.reset_cat_labels_btn.setEnabled(False)
 
         single_hidden_id = (
             ids[0]
@@ -802,6 +860,16 @@ class DataPointsDialog(QDialog):
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._syncing or self._chart is None:
+            return
+        if self._chart.x_mode == "category" and item.column() == 2:
+            if 0 <= item.row() < len(self._row_categories):
+                cat_idx = self._row_categories[item.row()]
+                new_text = item.text()
+                override_map = self._chart.data.category_display_labels.get(self._group, {})
+                cur_override = str(override_map.get(str(cat_idx), "")) if isinstance(override_map, dict) else ""
+                if new_text != cur_override:
+                    set_category_display_labels(self._chart, self._group, {cat_idx: new_text})
+                    self.chart_edited.emit("カテゴリ表示名を変更")
             return
         checked = item.checkState() == Qt.CheckState.Checked
         if self._chart.x_mode == "category" and item.column() == 0:
@@ -952,6 +1020,44 @@ class DataPointsDialog(QDialog):
             return
         set_category_group_ids(self._chart, self._group, {idx: 0 for idx in targets})
         self.chart_edited.emit("カテゴリグループを解除")
+
+    def _target_category_indices(self) -> list[int]:
+        rows = self.selected_category_rows()
+        if rows:
+            return [
+                self._row_categories[r]
+                for r in rows
+                if 0 <= r < len(self._row_categories)
+            ]
+        return list(self._row_categories)
+
+    def _on_strip_group_prefix(self) -> None:
+        if self._chart is None or self._chart.x_mode != "category":
+            return
+        targets = self._target_category_indices()
+        if strip_category_prefix_from_group(self._chart, self._group, targets) > 0:
+            self.chart_edited.emit("カテゴリ表示名の先頭グループ名を削除")
+
+    def _on_replace_cat_labels(self) -> None:
+        if self._chart is None or self._chart.x_mode != "category":
+            return
+        find_text = self.cat_find_edit.text()
+        if not find_text:
+            return
+        targets = self._target_category_indices()
+        if replace_category_display_text(
+            self._chart, self._group, targets, find_text, self.cat_replace_edit.text()
+        ) > 0:
+            self.chart_edited.emit("カテゴリ表示名を置換")
+
+    def _on_reset_cat_labels(self) -> None:
+        if self._chart is None or self._chart.x_mode != "category":
+            return
+        targets = self._target_category_indices()
+        if not targets:
+            return
+        set_category_display_labels(self._chart, self._group, {idx: None for idx in targets})
+        self.chart_edited.emit("カテゴリ表示名を元に戻す")
 
     def _on_category_group_options_changed(self) -> None:
         if self._syncing or self._chart is None:

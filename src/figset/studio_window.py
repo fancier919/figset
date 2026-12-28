@@ -521,6 +521,7 @@ class FigSetStudioWindow(QMainWindow):
         )
         self.axis_detail_dialog = AxisDetailDialog(
             intervals_provider=self._axis_intervals_for_panel,
+            ticks_provider=self._axis_ticks_for_panel,
             parent=self,
         )
         self.series_panel = SeriesPanel()
@@ -548,6 +549,7 @@ class FigSetStudioWindow(QMainWindow):
         self.axis_panel.axis_selected.connect(self._on_axis_panel_axis_selected)
         self.axis_detail_dialog.chart_edited.connect(self._on_axis_detail_chart_edited)
         self.axis_detail_dialog.axis_selected.connect(self._on_axis_detail_axis_selected)
+        self.axis_detail_dialog.open_category_labels_requested.connect(self._open_category_groups_dialog)
         self.series_panel.chart_edited.connect(self._on_series_panel_chart_edited)
         self.series_panel.series_visibility_changed.connect(self._on_series_visibility_changed)
         self.series_panel.series_selected.connect(self._on_series_panel_selected)
@@ -2148,6 +2150,12 @@ class FigSetStudioWindow(QMainWindow):
             return self.canvas.axis_tick_intervals(axis_key)
         except Exception:
             return None
+
+    def _axis_ticks_for_panel(self, axis_key: str) -> list[float]:
+        try:
+            return self.canvas.axis_tick_values(axis_key)
+        except Exception:
+            return []
 
     def _switch_inspector_tab(self, key: str) -> None:
         self.inspector_tabs.set_current(key)
