@@ -24,6 +24,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from matplotlib.dates import num2date
+
+from .date_view import date_coordinate
 from .models import AxisSettings, ChartModel
 from .mpl_formatting import axis_exponent_tag, parse_axis_exponent_tag
 from .widgets import (
@@ -44,6 +47,57 @@ AXIS_LINE_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
     ("点線", "dotted"),
     ("一点鎖線", "dashdot"),
 )
+
+DATE_ENCODING_ITEMS: tuple[tuple[str, str], ...] = (
+    ("ISO文字列 (yyyy-MM-dd)", "iso"),
+    ("Excelシリアル (1900)", "excel1900"),
+    ("Excelシリアル (1904)", "excel1904"),
+)
+
+DATE_FORMAT_ITEMS: tuple[tuple[str, str], ...] = (
+    ("yyyy/MM/dd", "%Y/%m/%d"),
+    ("MM/dd", "%m/%d"),
+    ("yyyy/MM", "%Y/%m"),
+    ("yyyy", "%Y"),
+    ("MM/dd HH:mm", "%m/%d %H:%M"),
+    ("HH:mm:ss", "%H:%M:%S"),
+)
+
+DATE_TICK_UNIT_ITEMS: tuple[tuple[str, str], ...] = (
+    ("自動", "auto"),
+    ("日", "day"),
+    ("月", "month"),
+    ("年", "year"),
+)
+
+
+def _is_date_axis_key(chart: ChartModel | None, axis_key: str) -> bool:
+    if chart is None or chart.x_mode != "datetime":
+        return False
+    dimension = "y" if chart.chart_type == "bar" else "x"
+    return axis_key.startswith(dimension + "_")
+
+
+def _format_auto_date_placeholder(num_value: float) -> str | None:
+    if not math.isfinite(num_value):
+        return None
+    try:
+        dt = num2date(num_value)
+    except (ValueError, OverflowError):
+        return None
+    if dt.hour == 0 and dt.minute == 0 and dt.second == 0:
+        return dt.strftime("%Y-%m-%d")
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _count_invalid_date_values(chart: ChartModel) -> int:
+    encoding = chart.data.date_encoding
+    return sum(
+        1
+        for series in chart.series
+        for x in series.x_values
+        if not math.isfinite(date_coordinate(x, encoding))
+    )
 
 
 def _make_line_style_combo() -> NoWheelComboBox:
@@ -210,13 +264,7 @@ class AxisPanel(QWidget):
         dlbl.setFixedWidth(68)
         self._date_format_label = dlbl
         self.date_format_combo = NoWheelComboBox()
-        for label, val in (
-            ("yyyy/MM/dd", "%Y/%m/%d"),
-            ("MM/dd", "%m/%d"),
-            ("yyyy/MM", "%Y/%m"),
-            ("yyyy", "%Y"),
-            ("MM/dd HH:mm", "%m/%d %H:%M"),
-        ):
+        for label, val in DATE_FORMAT_ITEMS:
             self.date_format_combo.addItem(label, val)
         self.date_format_combo.currentIndexChanged.connect(self._on_date_format_changed)
         dc_layout.addWidget(dlbl)
@@ -434,6 +482,16 @@ class AxisPanel(QWidget):
             self.reverse_check.setChecked(axis.reverse_order)
             self.scale_seg.set_current(axis.scale)
 
+            is_date_axis = _is_date_axis_key(chart, self._axis_key)
+            date_axis_tip = (
+                "日付軸の範囲・目盛間隔は「軸の詳細スタイル」の日付軸設定で変更します"
+                if is_date_axis
+                else ""
+            )
+            for w in (self.min_edit, self.max_edit, self.major_unit_edit, self.scale_seg):
+                w.setEnabled(not is_date_axis)
+                w.setToolTip(date_axis_tip)
+
             cross_idx = self.cross_combo.findData(axis.cross_mode)
             self.cross_combo.setCurrentIndex(max(cross_idx, 0))
             self.cross_value_edit.set_value(axis.crosses_at)
@@ -528,22 +586,28 @@ class AxisPanel(QWidget):
         if axis is None:
             return
 
-        limits = self._limits_provider(self._axis_key) if self._limits_provider else None
-        if limits is not None and len(limits) == 2:
-            low, high = min(limits[0], limits[1]), max(limits[0], limits[1])
-            self.min_edit.set_auto_value(low)
-            self.max_edit.set_auto_value(high)
-        else:
+        is_date_axis = _is_date_axis_key(self._chart, self._axis_key)
+        if is_date_axis:
             self.min_edit.set_auto_value(None)
             self.max_edit.set_auto_value(None)
+            self.major_unit_edit.set_auto_value(None)
+        else:
+            limits = self._limits_provider(self._axis_key) if self._limits_provider else None
+            if limits is not None and len(limits) == 2:
+                low, high = min(limits[0], limits[1]), max(limits[0], limits[1])
+                self.min_edit.set_auto_value(low)
+                self.max_edit.set_auto_value(high)
+            else:
+                self.min_edit.set_auto_value(None)
+                self.max_edit.set_auto_value(None)
 
-        intervals = (
-            self._intervals_provider(self._axis_key)
-            if self._intervals_provider is not None
-            else None
-        )
-        major = intervals[0] if intervals is not None else None
-        self.major_unit_edit.set_auto_value(major)
+            intervals = (
+                self._intervals_provider(self._axis_key)
+                if self._intervals_provider is not None
+                else None
+            )
+            major = intervals[0] if intervals is not None else None
+            self.major_unit_edit.set_auto_value(major)
 
         # Crossing value lies on the perpendicular axis.
         perp_map = {
@@ -603,6 +667,11 @@ class AxisPanel(QWidget):
         axis.maximum = None
         axis.major_unit = None
         axis.minor_unit = None
+        if self._chart is not None and _is_date_axis_key(self._chart, self._axis_key):
+            self._chart.data.date_start = ""
+            self._chart.data.date_end = ""
+            self._chart.data.date_tick_unit = "auto"
+            self._chart.data.date_tick_interval = 1
         self.populate(self._chart)
         self.chart_edited.emit("軸範囲を自動にリセット")
 
@@ -822,6 +891,7 @@ class AxisDetailDialog(QDialog):
         self,
         intervals_provider: Callable[[str], tuple[float | None, float | None] | None] | None = None,
         ticks_provider: Callable[[str], list[float]] | None = None,
+        limits_provider: Callable[[str], tuple[float, float] | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -837,6 +907,7 @@ class AxisDetailDialog(QDialog):
         self._syncing = False
         self._intervals_provider = intervals_provider
         self._ticks_provider = ticks_provider
+        self._limits_provider = limits_provider
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -980,7 +1051,81 @@ class AxisDetailDialog(QDialog):
         )
         body_layout.addWidget(line_card)
 
-        # Card 4: Display-only tick / category label overrides
+        # Card 4: Date axis detail settings (collapsible)
+        self.date_detail_card = SectionCard(
+            "日付軸の詳細設定",
+            collapsible=True,
+            collapsed=True,
+        )
+        self.date_mode_hint_label = QLabel("軸データ型を「日付」に設定すると有効になります")
+        self.date_mode_hint_label.setObjectName("mutedHint")
+        self.date_mode_hint_label.setWordWrap(True)
+        self.date_detail_card.add_widget(self.date_mode_hint_label)
+
+        self.date_encoding_combo = NoWheelComboBox()
+        for label, value in DATE_ENCODING_ITEMS:
+            self.date_encoding_combo.addItem(label, value)
+        self.date_encoding_combo.currentIndexChanged.connect(self._on_date_encoding_changed)
+        self.date_detail_card.add_row("入力形式", self.date_encoding_combo, label_width=68)
+
+        self.date_format_combo = NoWheelComboBox()
+        for label, value in DATE_FORMAT_ITEMS:
+            self.date_format_combo.addItem(label, value)
+        self.date_format_combo.currentIndexChanged.connect(self._on_date_format_changed)
+        self.date_detail_card.add_row("日付書式", self.date_format_combo, label_width=68)
+
+        self.date_tick_unit_combo = NoWheelComboBox()
+        for label, value in DATE_TICK_UNIT_ITEMS:
+            self.date_tick_unit_combo.addItem(label, value)
+        self.date_tick_interval_spin = NoWheelSpinBox()
+        self.date_tick_interval_spin.setRange(1, 10000)
+        self.date_tick_interval_spin.set_step_profile(1, fine=1, coarse=5)
+        self.date_tick_interval_spin.setFixedWidth(76)
+        self.date_tick_unit_combo.currentIndexChanged.connect(self._on_date_tick_changed)
+        self.date_tick_interval_spin.valueChanged.connect(self._on_date_tick_changed)
+        self.date_detail_card.add_row(
+            "目盛間隔",
+            self.date_tick_unit_combo,
+            ScrubLabel("間隔", self.date_tick_interval_spin),
+            self.date_tick_interval_spin,
+            label_width=68,
+        )
+
+        date_range_tip = "yyyy-MM-dd または yyyy-MM-ddTHH:mm:ss（空欄は自動・UTC）"
+        self.date_start_edit = QLineEdit()
+        self.date_start_edit.setPlaceholderText("自動")
+        self.date_start_edit.setToolTip(date_range_tip)
+        self.date_start_edit.editingFinished.connect(self._on_date_range_changed)
+        self.date_range_reset_btn = QPushButton("自動")
+        self.date_range_reset_btn.setObjectName("subtleChip")
+        self.date_range_reset_btn.clicked.connect(self._on_reset_date_range)
+        self.date_detail_card.add_row(
+            "開始日時",
+            self.date_start_edit,
+            self.date_range_reset_btn,
+            label_width=68,
+        )
+
+        self.date_end_edit = QLineEdit()
+        self.date_end_edit.setPlaceholderText("自動")
+        self.date_end_edit.setToolTip(date_range_tip)
+        self.date_end_edit.editingFinished.connect(self._on_date_range_changed)
+        self.date_detail_card.add_row("終了日時", self.date_end_edit, label_width=68)
+
+        self.date_validation_label = QLabel("")
+        self.date_validation_label.setWordWrap(True)
+        self.date_validation_label.setStyleSheet("color: #DC2626; font-size: 11px;")
+        self.date_validation_label.setVisible(False)
+        self.date_detail_card.add_widget(self.date_validation_label)
+
+        self.date_status_label = QLabel("")
+        self.date_status_label.setWordWrap(True)
+        self.date_status_label.setStyleSheet("color: #B45309; font-size: 11px;")
+        self.date_status_label.setVisible(False)
+        self.date_detail_card.add_widget(self.date_status_label)
+        body_layout.addWidget(self.date_detail_card)
+
+        # Card 5: Display-only tick / category label overrides
         self.tick_override_card = SectionCard(
             "目盛ラベル上書き（表示のみ）",
             collapsible=True,
@@ -1115,6 +1260,35 @@ class AxisDetailDialog(QDialog):
             self.tick_label_color_btn.set_color(axis.tick_label_color)
             self.axis_label_color_btn.set_color(axis.axis_label_color)
 
+            is_dt = chart.x_mode == "datetime"
+            is_date_axis = _is_date_axis_key(chart, self._axis_key)
+            self.minor_unit_edit.setEnabled(not is_date_axis)
+            self.date_mode_hint_label.setVisible(not is_dt)
+            for w in (
+                self.date_encoding_combo,
+                self.date_format_combo,
+                self.date_tick_unit_combo,
+                self.date_start_edit,
+                self.date_end_edit,
+                self.date_range_reset_btn,
+            ):
+                w.setEnabled(is_dt)
+            self.date_tick_interval_spin.setEnabled(
+                is_dt and chart.data.date_tick_unit != "auto"
+            )
+            enc_idx = self.date_encoding_combo.findData(chart.data.date_encoding)
+            self.date_encoding_combo.setCurrentIndex(max(enc_idx, 0))
+            df_idx = self.date_format_combo.findData(chart.data.date_format)
+            self.date_format_combo.setCurrentIndex(max(df_idx, 0))
+            unit_idx = self.date_tick_unit_combo.findData(chart.data.date_tick_unit)
+            self.date_tick_unit_combo.setCurrentIndex(max(unit_idx, 0))
+            self.date_tick_interval_spin.setValue(max(1, int(chart.data.date_tick_interval)))
+            self.date_start_edit.setText(chart.data.date_start)
+            self.date_end_edit.setText(chart.data.date_end)
+            self.date_validation_label.setText("")
+            self.date_validation_label.setVisible(False)
+            self._update_date_status_label(chart)
+
             is_cat_axis = chart.x_mode == "category" and (
                 (chart.chart_type == "bar" and self._axis_key.startswith("y_"))
                 or (chart.chart_type != "bar" and self._axis_key.startswith("x_"))
@@ -1209,14 +1383,107 @@ class AxisDetailDialog(QDialog):
     def refresh_resolved_auto_values(self) -> None:
         if self._chart is None:
             self.minor_unit_edit.set_auto_value(None)
+            self.date_start_edit.setPlaceholderText("自動")
+            self.date_end_edit.setPlaceholderText("自動")
             return
-        intervals = (
-            self._intervals_provider(self._axis_key)
-            if self._intervals_provider is not None
-            else None
-        )
-        minor = intervals[1] if intervals is not None and len(intervals) > 1 else None
-        self.minor_unit_edit.set_auto_value(minor)
+        if _is_date_axis_key(self._chart, self._axis_key):
+            self.minor_unit_edit.set_auto_value(None)
+        else:
+            intervals = (
+                self._intervals_provider(self._axis_key)
+                if self._intervals_provider is not None
+                else None
+            )
+            minor = intervals[1] if intervals is not None and len(intervals) > 1 else None
+            self.minor_unit_edit.set_auto_value(minor)
+
+        if self._chart.x_mode == "datetime" and self._limits_provider is not None:
+            date_axis_key = "y_primary" if self._chart.chart_type == "bar" else "x_primary"
+            limits = self._limits_provider(date_axis_key)
+            if limits is not None and len(limits) == 2:
+                low_str = _format_auto_date_placeholder(min(limits[0], limits[1]))
+                high_str = _format_auto_date_placeholder(max(limits[0], limits[1]))
+                self.date_start_edit.setPlaceholderText(f"自動 ({low_str})" if low_str else "自動")
+                self.date_end_edit.setPlaceholderText(f"自動 ({high_str})" if high_str else "自動")
+                return
+        self.date_start_edit.setPlaceholderText("自動")
+        self.date_end_edit.setPlaceholderText("自動")
+
+    def _update_date_status_label(self, chart: ChartModel | None) -> None:
+        if chart is None or chart.x_mode != "datetime":
+            self.date_status_label.setText("")
+            self.date_status_label.setVisible(False)
+            return
+        invalid_count = _count_invalid_date_values(chart)
+        if invalid_count > 0:
+            self.date_status_label.setText(
+                f"※ 日付変換できない値が {invalid_count} 件あります（入力形式・空欄を確認）"
+            )
+            self.date_status_label.setVisible(True)
+        else:
+            self.date_status_label.setText("")
+            self.date_status_label.setVisible(False)
+
+    def _on_date_encoding_changed(self) -> None:
+        if self._syncing or self._chart is None or self._chart.x_mode != "datetime":
+            return
+        self._chart.data.date_encoding = str(self.date_encoding_combo.currentData() or "iso")
+        self._update_date_status_label(self._chart)
+        self.chart_edited.emit("日付の入力形式を変更")
+
+    def _on_date_format_changed(self) -> None:
+        if self._syncing or self._chart is None or self._chart.x_mode != "datetime":
+            return
+        self._chart.data.date_format = str(self.date_format_combo.currentData() or "%Y/%m/%d")
+        self.chart_edited.emit("日付書式を変更")
+
+    def _on_date_tick_changed(self) -> None:
+        if self._syncing or self._chart is None or self._chart.x_mode != "datetime":
+            return
+        unit = str(self.date_tick_unit_combo.currentData() or "auto")
+        self._chart.data.date_tick_unit = unit
+        self._chart.data.date_tick_interval = max(1, int(self.date_tick_interval_spin.value()))
+        self.date_tick_interval_spin.setEnabled(unit != "auto")
+        self.chart_edited.emit("日付目盛間隔を変更")
+
+    def _on_date_range_changed(self) -> None:
+        if self._syncing or self._chart is None or self._chart.x_mode != "datetime":
+            return
+        start = self.date_start_edit.text().strip()
+        end = self.date_end_edit.text().strip()
+        if start and not math.isfinite(date_coordinate(start)):
+            self.date_validation_label.setText("開始日時の形式が無効です（例: 2025-01-01）")
+            self.date_validation_label.setVisible(True)
+            return
+        if end and not math.isfinite(date_coordinate(end)):
+            self.date_validation_label.setText("終了日時の形式が無効です（例: 2025-12-31）")
+            self.date_validation_label.setVisible(True)
+            return
+        if start and end and date_coordinate(start) >= date_coordinate(end):
+            self.date_validation_label.setText("開始日時は終了日時より前にしてください")
+            self.date_validation_label.setVisible(True)
+            return
+        self.date_validation_label.setText("")
+        self.date_validation_label.setVisible(False)
+        if (start, end) != (self._chart.data.date_start, self._chart.data.date_end):
+            self._chart.data.date_start = start
+            self._chart.data.date_end = end
+            self.chart_edited.emit("日付範囲を変更")
+
+    def _on_reset_date_range(self) -> None:
+        if self._chart is None or self._chart.x_mode != "datetime":
+            return
+        self._chart.data.date_start = ""
+        self._chart.data.date_end = ""
+        self._syncing = True
+        try:
+            self.date_start_edit.setText("")
+            self.date_end_edit.setText("")
+        finally:
+            self._syncing = False
+        self.date_validation_label.setText("")
+        self.date_validation_label.setVisible(False)
+        self.chart_edited.emit("日付範囲を自動にリセット")
 
     def sync_tick_label_pad(self, axis_key: str, pad_pt: float) -> None:
         """Update the tick-label distance spinbox live without emitting edits."""

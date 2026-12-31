@@ -523,6 +523,7 @@ class FigSetStudioWindow(QMainWindow):
         self.axis_detail_dialog = AxisDetailDialog(
             intervals_provider=self._axis_intervals_for_panel,
             ticks_provider=self._axis_ticks_for_panel,
+            limits_provider=self._axis_limits_for_panel,
             parent=self,
         )
         self.series_panel = SeriesPanel()

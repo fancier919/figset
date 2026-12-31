@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from figset.app_state import chart_from_app_state, chart_to_app_state
 from figset.excel_chart_loader import load_chart_json
 from figset.excel_chart_mapper import ExcelChartMapper
-from figset.models import AxisSettings, ChartModel, ErrorBarSettings, SeriesData
+from figset.models import AxisSettings, ChartModel, DataSettings, ErrorBarSettings, SeriesData
 from figset.mpl_canvas import ChartCanvas
 from figset.plot_geometry import resolved_plot_rect_px
 from figset.preview_feedback import DEFAULT_HOVER_FEEDBACK_DELAY_SECONDS
@@ -4477,6 +4477,228 @@ def create_plugin():
                 self.assertAlmostEqual(legacy_chart.title_size, 14.0)
                 self.assertEqual(legacy_chart.title_color, "#172033")
                 self.assertTrue(legacy_chart.title_bold)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_date_axis_detail_ui_and_rendering(self) -> None:
+        import matplotlib.dates as mdates
+        from figset.date_view import date_coordinate
+
+        app = ensure_qapp()
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                iso_dates = ["2025-01-01", "2025-02-01", "2025-03-01", "2025-04-01"]
+                chart = ChartModel(
+                    chart_type="line",
+                    x_mode="value",
+                    coordinate_mode="xy",
+                    series=[
+                        SeriesData(
+                            key="s1",
+                            name="S1",
+                            chart_type="xlLine",
+                            render_kind="line",
+                            x_values=list(iso_dates),
+                            y_values=[10.0, 20.0, 15.0, 30.0],
+                            plot_order=1,
+                        )
+                    ],
+                )
+                json_path = Path(tmp) / "date_test.json"
+                json_path.write_text(json.dumps(chart_to_app_state(chart)), encoding="utf-8")
+                window.open_files([json_path])
+                doc = window.active_document()
+                assert doc is not None
+                doc.chart = chart
+                window._refresh_all_ui()
+                window._switch_inspector_tab("axis")
+                window.axis_panel.select_axis("x_primary")
+                window.open_axis_detail_dialog("x_primary")
+                app.processEvents()
+
+                ap = window.axis_panel
+                dlg = window.axis_detail_dialog
+                dlg.date_detail_card._header_btn.setChecked(True)
+                app.processEvents()
+
+                # Before switching to datetime, hint is visible and controls are disabled
+                self.assertTrue(dlg.date_mode_hint_label.isVisible())
+                self.assertFalse(dlg.date_encoding_combo.isEnabled())
+
+                # 1. Switch x_primary to datetime:iso via AxisPanel
+                ap.coord_mode_combo.setCurrentIndex(
+                    ap.coord_mode_combo.findData("datetime:iso")
+                )
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertEqual(doc.chart.x_mode, "datetime")
+                self.assertEqual(doc.chart.data.date_encoding, "iso")
+                self.assertFalse(ap.min_edit.isEnabled())
+                self.assertFalse(ap.max_edit.isEnabled())
+                self.assertFalse(ap.major_unit_edit.isEnabled())
+                self.assertFalse(ap.scale_seg.isEnabled())
+                self.assertTrue(ap.axis_mode_widget.isVisible())
+
+                # Y axis keeps numeric range controls enabled and axis_mode_widget visible
+                ap.select_axis("y_primary")
+                app.processEvents()
+                self.assertTrue(ap.min_edit.isEnabled())
+                self.assertTrue(ap.max_edit.isEnabled())
+                self.assertTrue(ap.major_unit_edit.isEnabled())
+                self.assertTrue(ap.scale_seg.isEnabled())
+                self.assertTrue(ap.axis_mode_widget.isVisible())
+
+                # Switch back to x_primary for date detail checks
+                ap.select_axis("x_primary")
+                app.processEvents()
+                self.assertFalse(dlg.date_mode_hint_label.isVisible())
+                self.assertTrue(dlg.date_encoding_combo.isEnabled())
+                self.assertTrue(dlg.date_format_combo.isEnabled())
+                self.assertTrue(dlg.date_tick_unit_combo.isEnabled())
+                self.assertFalse(dlg.date_tick_interval_spin.isEnabled())
+                self.assertTrue(dlg.date_start_edit.isEnabled())
+                self.assertTrue(dlg.date_end_edit.isEnabled())
+                self.assertRegex(
+                    dlg.date_start_edit.placeholderText(),
+                    r"^自動 \(\d{4}-\d{2}-\d{2}",
+                )
+                self.assertRegex(
+                    dlg.date_end_edit.placeholderText(),
+                    r"^自動 \(\d{4}-\d{2}-\d{2}",
+                )
+                self.assertFalse(dlg.minor_unit_edit.isEnabled())
+
+                # 2. date_tick_unit = "month", date_tick_interval = 2
+                dlg.date_tick_unit_combo.setCurrentIndex(
+                    dlg.date_tick_unit_combo.findData("month")
+                )
+                self.assertTrue(dlg.date_tick_interval_spin.isEnabled())
+                dlg.date_tick_interval_spin.setValue(2)
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertEqual(doc.chart.data.date_tick_unit, "month")
+                self.assertEqual(doc.chart.data.date_tick_interval, 2)
+                self.assertIsInstance(
+                    window.canvas.axes.xaxis.get_major_locator(),
+                    mdates.MonthLocator,
+                )
+
+                # 3. date_format = "%Y/%m" syncs to AxisPanel & canvas formatter
+                dlg.date_format_combo.setCurrentIndex(
+                    dlg.date_format_combo.findData("%Y/%m")
+                )
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertEqual(ap.date_format_combo.currentData(), "%Y/%m")
+                formatter = window.canvas.axes.xaxis.get_major_formatter()
+                self.assertIsInstance(formatter, mdates.DateFormatter)
+                self.assertEqual(formatter.fmt, "%Y/%m")
+
+                # 4. Inline validation for date_start / date_end
+                dlg.date_start_edit.setText("not-a-date")
+                dlg.date_start_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertTrue(dlg.date_validation_label.isVisible())
+                self.assertEqual(doc.chart.data.date_start, "")
+
+                dlg.date_start_edit.setText("2025-01-15")
+                dlg.date_start_edit.editingFinished.emit()
+                dlg.date_end_edit.setText("2025-03-15")
+                dlg.date_end_edit.editingFinished.emit()
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertFalse(dlg.date_validation_label.isVisible())
+                self.assertEqual(doc.chart.data.date_start, "2025-01-15")
+                self.assertEqual(doc.chart.data.date_end, "2025-03-15")
+                xlim = window.canvas.axes.get_xlim()
+                self.assertAlmostEqual(xlim[0], date_coordinate("2025-01-15"), places=3)
+                self.assertAlmostEqual(xlim[1], date_coordinate("2025-03-15"), places=3)
+
+                # Inverted range rejected
+                dlg.date_start_edit.setText("2025-04-01")
+                dlg.date_start_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertTrue(dlg.date_validation_label.isVisible())
+                self.assertEqual(doc.chart.data.date_start, "2025-01-15")
+
+                # Reset button clears both
+                dlg.date_range_reset_btn.click()
+                window._flush_pending_redraw()
+                app.processEvents()
+                self.assertEqual(doc.chart.data.date_start, "")
+                self.assertEqual(doc.chart.data.date_end, "")
+                self.assertFalse(dlg.date_validation_label.isVisible())
+
+                # 5. date_encoding switching & invalid-date status count
+                dlg.date_encoding_combo.setCurrentIndex(
+                    dlg.date_encoding_combo.findData("excel1900")
+                )
+                window._flush_pending_redraw()
+                app.processEvents()
+                self.assertEqual(ap.coord_mode_combo.currentData(), "datetime:excel1900")
+                self.assertTrue(dlg.date_status_label.isVisible())
+                self.assertIn("4", dlg.date_status_label.text())
+
+                doc.chart.series[0].x_values = [45658, 45689, 45717, 45748]
+                window._refresh_all_ui()
+                window._flush_pending_redraw()
+                app.processEvents()
+                self.assertFalse(dlg.date_status_label.isVisible())
+                xlim_excel = window.canvas.axes.get_xlim()
+                self.assertAlmostEqual(
+                    xlim_excel[0],
+                    date_coordinate(45658, "excel1900"),
+                    delta=10.0,
+                )
+
+                # 6. Undo / Redo reverts and reapplies date settings cleanly
+                dlg.date_format_combo.setCurrentIndex(
+                    dlg.date_format_combo.findData("%H:%M:%S")
+                )
+                app.processEvents()
+                self.assertEqual(doc.chart.data.date_format, "%H:%M:%S")
+                window.undo()
+                app.processEvents()
+                self.assertEqual(doc.chart.data.date_format, "%Y/%m")
+                window.redo()
+                app.processEvents()
+                self.assertEqual(doc.chart.data.date_format, "%H:%M:%S")
+
+                # 7. AppState round-trip & DataSettings.normalize() clamping
+                doc.chart.data.date_start = "2025-01-10"
+                doc.chart.data.date_end = "2025-03-20"
+                restored = chart_from_app_state(chart_to_app_state(doc.chart))
+                self.assertEqual(restored.data.date_encoding, "excel1900")
+                self.assertEqual(restored.data.date_format, "%H:%M:%S")
+                self.assertEqual(restored.data.date_tick_unit, "month")
+                self.assertEqual(restored.data.date_tick_interval, 2)
+                self.assertEqual(restored.data.date_start, "2025-01-10")
+                self.assertEqual(restored.data.date_end, "2025-03-20")
+
+                bad_data = DataSettings(
+                    date_encoding="invalid",
+                    date_tick_unit="century",
+                    date_tick_interval=0,
+                    date_format="",
+                    date_start=" 2025-01-01 ",
+                    date_end=" 2025-02-01 ",
+                )
+                bad_data.normalize()
+                self.assertEqual(bad_data.date_encoding, "iso")
+                self.assertEqual(bad_data.date_tick_unit, "auto")
+                self.assertEqual(bad_data.date_tick_interval, 1)
+                self.assertEqual(bad_data.date_format, "%Y/%m/%d")
+                self.assertEqual(bad_data.date_start, "2025-01-01")
+                self.assertEqual(bad_data.date_end, "2025-02-01")
             finally:
                 window.close()
                 window.deleteLater()

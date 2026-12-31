@@ -207,6 +207,17 @@ class DataSettings:
                 self.category_end_index = self.category_start_index
         self.category_group_gap = max(0.0, min(3.0, float(self.category_group_gap)))
         self.category_group_label_pad = max(0.0, min(48.0, float(self.category_group_label_pad)))
+        if self.date_encoding not in {"iso", "excel1900", "excel1904"}:
+            self.date_encoding = "iso"
+        if self.date_tick_unit not in {"auto", "day", "month", "year"}:
+            self.date_tick_unit = "auto"
+        try:
+            self.date_tick_interval = max(1, min(10000, int(self.date_tick_interval)))
+        except (TypeError, ValueError):
+            self.date_tick_interval = 1
+        self.date_format = str(self.date_format or "%Y/%m/%d")
+        self.date_start = str(self.date_start or "").strip()
+        self.date_end = str(self.date_end or "").strip()
 
 
 @dataclass(slots=True)
