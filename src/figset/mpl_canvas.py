@@ -4816,9 +4816,9 @@ class ChartCanvas(FigureCanvas):
             x,
             min(max(y, 0.0), 1.0),
             title,
-            color="#172033",
-            fontsize=14,
-            fontweight="600",
+            color=chart.title_color or "#172033",
+            fontsize=max(6.0, float(chart.title_size)),
+            fontweight="bold" if chart.title_bold else "normal",
             ha="center",
             va="center",
         )

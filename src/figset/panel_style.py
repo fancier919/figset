@@ -5,15 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 from matplotlib import font_manager
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QDialog,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -36,6 +39,14 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     form_row,
+)
+
+
+BORDER_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("実線", "solid"),
+    ("破線", "dashed"),
+    ("点線", "dotted"),
+    ("一点鎖線", "dashdot"),
 )
 
 
@@ -615,3 +626,317 @@ class StyleFramePanel(QWidget):
         name = str(self.recipe_combo.currentData() or "")
         if name:
             self.recipe_delete_requested.emit(name)
+
+
+class StyleDetailDialog(QDialog):
+    """Non-modal floating tool window for chart title and area/frame details."""
+
+    chart_edited = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("体裁・枠の詳細設定")
+        self.setWindowFlag(Qt.WindowType.Tool, True)
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(360, 260)
+
+        self._positioned_once = False
+        self._chart: ChartModel | None = None
+        self._syncing = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(8)
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
+
+        # Card 1: Chart Title Details
+        title_card = SectionCard("グラフタイトル詳細")
+        self.title_size_spin = NoWheelDoubleSpinBox()
+        self.title_size_spin.setRange(6.0, 36.0)
+        self.title_size_spin.setDecimals(1)
+        self.title_size_spin.set_step_profile(1.0, fine=0.5, coarse=2.0)
+        self.title_size_spin.setFixedWidth(68)
+        self.title_color_btn = ColorSwatchButton("#172033")
+        self.title_bold_check = QCheckBox("太字")
+        self.title_size_spin.valueChanged.connect(self._on_title_style_changed)
+        self.title_color_btn.color_changed.connect(lambda _c: self._on_title_style_changed())
+        self.title_bold_check.toggled.connect(self._on_title_style_changed)
+        title_card.add_row(
+            "外観",
+            ScrubLabel("pt", self.title_size_spin),
+            self.title_size_spin,
+            self.title_color_btn,
+            self.title_bold_check,
+            label_width=52,
+        )
+
+        self.title_pos_mode_label = QLabel("自動配置")
+        self.title_pos_mode_label.setObjectName("mutedHint")
+        self.title_reset_pos_btn = QPushButton("自動位置に戻す")
+        self.title_reset_pos_btn.setObjectName("subtleChip")
+        self.title_reset_pos_btn.clicked.connect(self._on_reset_title_position)
+        title_card.add_row(
+            "配置",
+            self.title_pos_mode_label,
+            self.title_reset_pos_btn,
+            label_width=52,
+        )
+        body_layout.addWidget(title_card)
+
+        # Card 2: ChartArea
+        chart_area_card = SectionCard("ChartArea（外枠・全体背景）")
+        self.chart_fill_check = QCheckBox("塗り")
+        self.chart_fill_color_btn = ColorSwatchButton("#F8FAFC")
+        self.chart_fill_alpha_spin = NoWheelSpinBox()
+        self.chart_fill_alpha_spin.setRange(0, 100)
+        self.chart_fill_alpha_spin.setSuffix("%")
+        self.chart_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.chart_fill_alpha_spin.setFixedWidth(68)
+        self.chart_fill_check.toggled.connect(self._on_area_changed)
+        self.chart_fill_color_btn.color_changed.connect(
+            lambda _c: self._on_area_color_picked("chart_fill")
+        )
+        self.chart_fill_alpha_spin.valueChanged.connect(self._on_area_changed)
+        chart_area_card.add_row(
+            "背景",
+            self.chart_fill_check,
+            self.chart_fill_color_btn,
+            ScrubLabel("不透明", self.chart_fill_alpha_spin),
+            self.chart_fill_alpha_spin,
+            label_width=48,
+        )
+
+        self.chart_border_check = QCheckBox("枠線")
+        self.chart_border_color_btn = ColorSwatchButton("#CBD5E1")
+        self.chart_border_style_combo = NoWheelComboBox()
+        for label, val in BORDER_STYLE_ITEMS:
+            self.chart_border_style_combo.addItem(label, val)
+        self.chart_border_width_spin = NoWheelDoubleSpinBox()
+        self.chart_border_width_spin.setRange(0.2, 8.0)
+        self.chart_border_width_spin.setDecimals(1)
+        self.chart_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.chart_border_width_spin.setFixedWidth(62)
+        self.chart_border_check.toggled.connect(self._on_area_changed)
+        self.chart_border_color_btn.color_changed.connect(
+            lambda _c: self._on_area_color_picked("chart_border")
+        )
+        self.chart_border_style_combo.currentIndexChanged.connect(self._on_area_changed)
+        self.chart_border_width_spin.valueChanged.connect(self._on_area_changed)
+        chart_area_card.add_row(
+            "外枠",
+            self.chart_border_check,
+            self.chart_border_color_btn,
+            self.chart_border_style_combo,
+            self.chart_border_width_spin,
+            label_width=48,
+        )
+        body_layout.addWidget(chart_area_card)
+
+        # Card 3: PlotArea
+        plot_area_card = SectionCard("PlotArea（プロット領域）")
+        self.plot_fill_check = QCheckBox("塗り")
+        self.plot_fill_color_btn = ColorSwatchButton("#FFFFFF")
+        self.plot_fill_alpha_spin = NoWheelSpinBox()
+        self.plot_fill_alpha_spin.setRange(0, 100)
+        self.plot_fill_alpha_spin.setSuffix("%")
+        self.plot_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.plot_fill_alpha_spin.setFixedWidth(68)
+        self.plot_fill_check.toggled.connect(self._on_area_changed)
+        self.plot_fill_color_btn.color_changed.connect(
+            lambda _c: self._on_area_color_picked("plot_fill")
+        )
+        self.plot_fill_alpha_spin.valueChanged.connect(self._on_area_changed)
+        plot_area_card.add_row(
+            "背景",
+            self.plot_fill_check,
+            self.plot_fill_color_btn,
+            ScrubLabel("不透明", self.plot_fill_alpha_spin),
+            self.plot_fill_alpha_spin,
+            label_width=48,
+        )
+
+        self.plot_border_check = QCheckBox("枠線")
+        self.plot_border_color_btn = ColorSwatchButton("#CBD5E1")
+        self.plot_border_style_combo = NoWheelComboBox()
+        for label, val in BORDER_STYLE_ITEMS:
+            self.plot_border_style_combo.addItem(label, val)
+        self.plot_border_width_spin = NoWheelDoubleSpinBox()
+        self.plot_border_width_spin.setRange(0.2, 8.0)
+        self.plot_border_width_spin.setDecimals(1)
+        self.plot_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.plot_border_width_spin.setFixedWidth(62)
+        self.plot_border_check.toggled.connect(self._on_area_changed)
+        self.plot_border_color_btn.color_changed.connect(
+            lambda _c: self._on_area_color_picked("plot_border")
+        )
+        self.plot_border_style_combo.currentIndexChanged.connect(self._on_area_changed)
+        self.plot_border_width_spin.valueChanged.connect(self._on_area_changed)
+        plot_area_card.add_row(
+            "枠線",
+            self.plot_border_check,
+            self.plot_border_color_btn,
+            self.plot_border_style_combo,
+            self.plot_border_width_spin,
+            label_width=48,
+        )
+        body_layout.addWidget(plot_area_card)
+        body_layout.addStretch(1)
+
+        # Footer row
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(6)
+        footer.addStretch(1)
+        self.close_btn = QPushButton("閉じる")
+        self.close_btn.setObjectName("subtleChip")
+        self.close_btn.clicked.connect(self.hide)
+        footer.addWidget(self.close_btn)
+        root.addLayout(footer)
+
+    def populate(self, chart: ChartModel | None) -> None:
+        self._chart = chart
+        self.setEnabled(chart is not None)
+        if chart is None:
+            return
+        self._syncing = True
+        try:
+            self.title_size_spin.setValue(max(6.0, float(chart.title_size)))
+            self.title_color_btn.set_color(chart.title_color or "#172033")
+            self.title_bold_check.setChecked(bool(chart.title_bold))
+            is_manual = chart.title_position_mode == "manual"
+            if is_manual:
+                self.title_pos_mode_label.setText(
+                    f"手動 (X={chart.title_x:.2f}, Y={chart.title_y:.2f})"
+                )
+            else:
+                self.title_pos_mode_label.setText("自動配置")
+            self.title_reset_pos_btn.setEnabled(is_manual)
+
+            ca = chart.chart_area
+            self.chart_fill_check.setChecked(bool(ca.fill_visible))
+            self.chart_fill_color_btn.set_color(ca.fill_color)
+            self.chart_fill_alpha_spin.setValue(
+                int(round(max(0.0, min(1.0, float(ca.fill_alpha))) * 100))
+            )
+            self.chart_fill_alpha_spin.setEnabled(bool(ca.fill_visible))
+
+            self.chart_border_check.setChecked(bool(ca.border_visible))
+            self.chart_border_color_btn.set_color(ca.border_color)
+            cb_idx = self.chart_border_style_combo.findData(ca.border_style)
+            self.chart_border_style_combo.setCurrentIndex(max(cb_idx, 0))
+            self.chart_border_width_spin.setValue(max(0.2, float(ca.border_width)))
+            self.chart_border_style_combo.setEnabled(bool(ca.border_visible))
+            self.chart_border_width_spin.setEnabled(bool(ca.border_visible))
+
+            pa = chart.plot_area
+            self.plot_fill_check.setChecked(bool(pa.fill_visible))
+            self.plot_fill_color_btn.set_color(pa.fill_color)
+            self.plot_fill_alpha_spin.setValue(
+                int(round(max(0.0, min(1.0, float(pa.fill_alpha))) * 100))
+            )
+            self.plot_fill_alpha_spin.setEnabled(bool(pa.fill_visible))
+
+            self.plot_border_check.setChecked(bool(pa.border_visible))
+            self.plot_border_color_btn.set_color(pa.border_color)
+            pb_idx = self.plot_border_style_combo.findData(pa.border_style)
+            self.plot_border_style_combo.setCurrentIndex(max(pb_idx, 0))
+            self.plot_border_width_spin.setValue(max(0.2, float(pa.border_width)))
+            self.plot_border_style_combo.setEnabled(bool(pa.border_visible))
+            self.plot_border_width_spin.setEnabled(bool(pa.border_visible))
+        finally:
+            self._syncing = False
+
+    def present_near(self, anchor: QWidget | None) -> None:
+        """Show the non-modal tool window near the upper-right of the canvas."""
+        if not self._positioned_once and anchor is not None:
+            screen = anchor.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+            target_w = max(390, self.minimumWidth())
+            max_h = int(avail.height() * 0.78) if avail is not None else 560
+            target_h = max(300, min(self.sizeHint().height(), max_h))
+            self.resize(target_w, target_h)
+            frame = anchor.frameGeometry()
+            x = frame.right() - target_w - 370
+            y = frame.top() + 90
+            if avail is not None:
+                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
+                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
+            self.move(QPoint(x, y))
+            self._positioned_once = True
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_title_style_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._chart.title_size = max(6.0, float(self.title_size_spin.value()))
+        self._chart.title_color = self.title_color_btn.color()
+        self._chart.title_bold = self.title_bold_check.isChecked()
+        self.chart_edited.emit("グラフタイトル詳細を変更")
+
+    def _on_reset_title_position(self) -> None:
+        if self._chart is None:
+            return
+        self._chart.title_position_mode = "auto"
+        self._chart.title_x = 0.5
+        self._chart.title_y = 0.96
+        self.populate(self._chart)
+        self.chart_edited.emit("グラフタイトル位置を自動に戻す")
+
+    def _on_area_color_picked(self, target: str) -> None:
+        if self._syncing or self._chart is None:
+            return
+        self._syncing = True
+        try:
+            if target == "chart_fill":
+                self.chart_fill_check.setChecked(True)
+            elif target == "chart_border":
+                self.chart_border_check.setChecked(True)
+            elif target == "plot_fill":
+                self.plot_fill_check.setChecked(True)
+            elif target == "plot_border":
+                self.plot_border_check.setChecked(True)
+        finally:
+            self._syncing = False
+        self._on_area_changed()
+
+    def _on_area_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        ca = self._chart.chart_area
+        ca.fill_visible = self.chart_fill_check.isChecked()
+        ca.fill_color = self.chart_fill_color_btn.color()
+        ca.fill_alpha = max(0.0, min(1.0, self.chart_fill_alpha_spin.value() / 100.0))
+        ca.border_visible = self.chart_border_check.isChecked()
+        ca.border_color = self.chart_border_color_btn.color()
+        ca.border_style = str(self.chart_border_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        ca.border_width = max(0.2, float(self.chart_border_width_spin.value()))
+
+        pa = self._chart.plot_area
+        pa.fill_visible = self.plot_fill_check.isChecked()
+        pa.fill_color = self.plot_fill_color_btn.color()
+        pa.fill_alpha = max(0.0, min(1.0, self.plot_fill_alpha_spin.value() / 100.0))
+        pa.border_visible = self.plot_border_check.isChecked()
+        pa.border_color = self.plot_border_color_btn.color()
+        pa.border_style = str(self.plot_border_style_combo.currentData() or "solid")  # type: ignore[assignment]
+        pa.border_width = max(0.2, float(self.plot_border_width_spin.value()))
+
+        self.chart_fill_alpha_spin.setEnabled(bool(ca.fill_visible))
+        self.chart_border_style_combo.setEnabled(bool(ca.border_visible))
+        self.chart_border_width_spin.setEnabled(bool(ca.border_visible))
+        self.plot_fill_alpha_spin.setEnabled(bool(pa.fill_visible))
+        self.plot_border_style_combo.setEnabled(bool(pa.border_visible))
+        self.plot_border_width_spin.setEnabled(bool(pa.border_visible))
+        self.chart_edited.emit("体裁・枠の詳細を変更")

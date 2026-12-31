@@ -595,6 +595,9 @@ class ChartModel:
     title_position_mode: ChartTitlePositionMode = "auto"
     title_x: float = 0.5
     title_y: float = 0.96
+    title_size: float = 14.0
+    title_color: str = "#172033"
+    title_bold: bool = True
     unified_chart_type: str = ""
     chart_type: ChartTypeMode = "scatter"
     bar_placement: BarPlacementMode = "grouped"

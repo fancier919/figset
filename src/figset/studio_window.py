@@ -52,7 +52,7 @@ from .mpl_commands_dialog import MplCommandsDialog
 from .panel_axis import AxisDetailDialog, AxisPanel
 from .panel_legend import LegendDetailDialog, LegendExtraPanel
 from .panel_series import SeriesDetailDialog, SeriesPanel
-from .panel_style import StyleFramePanel
+from .panel_style import StyleDetailDialog, StyleFramePanel
 from .plot_geometry import resolved_plot_rect_px
 from .plugins import (
     DEFAULT_PLUGINS_DIR,
@@ -515,6 +515,7 @@ class FigSetStudioWindow(QMainWindow):
 
         self.inspector_stack = QStackedWidget()
         self.style_panel = StyleFramePanel()
+        self.style_detail_dialog = StyleDetailDialog(parent=self)
         self.axis_panel = AxisPanel(
             limits_provider=self._axis_limits_for_panel,
             intervals_provider=self._axis_intervals_for_panel,
@@ -544,6 +545,7 @@ class FigSetStudioWindow(QMainWindow):
         self.style_panel.recipe_save_requested.connect(self._save_custom_recipe)
         self.style_panel.recipe_delete_requested.connect(self._delete_custom_recipe)
         self.style_panel.open_category_groups_requested.connect(self._open_category_groups_dialog)
+        self.style_detail_dialog.chart_edited.connect(self._on_style_detail_chart_edited)
 
         self.axis_panel.chart_edited.connect(self._on_axis_panel_chart_edited)
         self.axis_panel.axis_selected.connect(self._on_axis_panel_axis_selected)
@@ -1009,10 +1011,25 @@ class FigSetStudioWindow(QMainWindow):
     def _on_style_panel_chart_edited(self, description: str) -> None:
         self._on_chart_edited(description)
         doc = self.active_document()
+        if doc is not None and self.style_detail_dialog.isVisible():
+            self.style_detail_dialog.populate(doc.chart)
         if doc is not None and self.series_detail_dialog.isVisible():
             self.series_detail_dialog.populate(
                 doc.chart, self.series_panel.current_series_key()
             )
+
+    def _on_style_detail_chart_edited(self, description: str) -> None:
+        self._on_chart_edited(description)
+        doc = self.active_document()
+        if doc is not None:
+            self.style_panel.populate(
+                doc.chart, resolved_rect=self._active_resolved_plot_rect()
+            )
+
+    def open_style_detail_dialog(self) -> None:
+        doc = self.active_document()
+        self.style_detail_dialog.populate(doc.chart if doc is not None else None)
+        self.style_detail_dialog.present_near(self)
 
     def _on_axis_panel_chart_edited(self, description: str) -> None:
         self._on_chart_edited(description)
@@ -2051,6 +2068,8 @@ class FigSetStudioWindow(QMainWindow):
             self.open_legend_detail_dialog("table")
         elif target_type in {"annotation", "annotation_xy"}:
             self.open_annotations_dialog(target_key)
+        elif target_type == "title":
+            self.open_style_detail_dialog()
 
     def _on_canvas_drag_started(self, _target_type: str, _target_key: str) -> None:
         doc = self.active_document()
@@ -2169,7 +2188,14 @@ class FigSetStudioWindow(QMainWindow):
     def _sync_inspector_detail_footer(self) -> None:
         tab = self.inspector_tabs.current()
         doc = self.active_document()
-        if tab == "axis":
+        if tab == "style":
+            self.inspector_footer.setVisible(True)
+            self.inspector_detail_btn.setText("体裁・枠の詳細設定を開く...")
+            self.inspector_detail_btn.setToolTip(
+                "グラフタイトル装飾・ChartArea外枠・背景透過・PlotArea枠線種を別ウィンドウで編集"
+            )
+            self.inspector_detail_btn.setEnabled(doc is not None)
+        elif tab == "axis":
             self.inspector_footer.setVisible(True)
             self.inspector_detail_btn.setText("軸の詳細スタイルを開く...")
             self.inspector_detail_btn.setToolTip(
@@ -2195,7 +2221,9 @@ class FigSetStudioWindow(QMainWindow):
 
     def _open_active_tab_detail_dialog(self) -> None:
         tab = self.inspector_tabs.current()
-        if tab == "axis":
+        if tab == "style":
+            self.open_style_detail_dialog()
+        elif tab == "axis":
             self.open_axis_detail_dialog()
         elif tab == "series":
             self.open_series_detail_dialog()
@@ -2294,6 +2322,7 @@ class FigSetStudioWindow(QMainWindow):
         chart = doc.chart if doc is not None else None
         visible = doc.visible_series if doc is not None else set()
         self.style_panel.populate(chart, resolved_rect=self._active_resolved_plot_rect())
+        self.style_detail_dialog.populate(chart)
         self.axis_panel.populate(chart)
         self.axis_detail_dialog.populate(chart, self.axis_panel.current_axis_key())
         self.series_panel.populate(chart, visible)
@@ -2403,6 +2432,7 @@ class FigSetStudioWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._pending_redraw_timer.stop()
+        self.style_detail_dialog.close()
         self.axis_detail_dialog.close()
         self.series_detail_dialog.close()
         self.legend_detail_dialog.close()

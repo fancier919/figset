@@ -391,12 +391,22 @@ def capture_recipe_from_chart(
         "minor_grid_color": ref_axis.minor_grid_color,
         "minor_grid_style": ref_axis.minor_grid_style,
         "minor_grid_width": float(ref_axis.minor_grid_width),
+        "title_size": float(chart.title_size),
+        "title_color": chart.title_color,
+        "title_bold": bool(chart.title_bold),
         "chart_fill_visible": bool(chart.chart_area.fill_visible),
         "chart_fill_color": chart.chart_area.fill_color,
+        "chart_fill_alpha": float(chart.chart_area.fill_alpha),
+        "chart_border_visible": bool(chart.chart_area.border_visible),
+        "chart_border_color": chart.chart_area.border_color,
+        "chart_border_style": chart.chart_area.border_style,
+        "chart_border_width": float(chart.chart_area.border_width),
         "plot_fill_visible": bool(chart.plot_area.fill_visible),
         "plot_fill_color": chart.plot_area.fill_color,
+        "plot_fill_alpha": float(chart.plot_area.fill_alpha),
         "plot_border_visible": bool(chart.plot_area.border_visible),
         "plot_border_color": chart.plot_area.border_color,
+        "plot_border_style": chart.plot_area.border_style,
         "plot_border_width": float(chart.plot_area.border_width),
         "legend_fill_visible": bool(chart.legend_fill_visible),
         "legend_fill_color": chart.legend_fill_color,
@@ -470,18 +480,38 @@ def apply_recipe_to_chart(
         if "minor_grid_width" in recipe:
             axis.minor_grid_width = float(recipe["minor_grid_width"])
 
+    if "title_size" in recipe:
+        chart.title_size = max(6.0, float(recipe["title_size"]))
+    if "title_color" in recipe:
+        chart.title_color = str(recipe["title_color"])
+    if "title_bold" in recipe:
+        chart.title_bold = bool(recipe["title_bold"])
     if "chart_fill_visible" in recipe:
         chart.chart_area.fill_visible = bool(recipe["chart_fill_visible"])
     if "chart_fill_color" in recipe:
         chart.chart_area.fill_color = str(recipe["chart_fill_color"])
+    if "chart_fill_alpha" in recipe:
+        chart.chart_area.fill_alpha = max(0.0, min(1.0, float(recipe["chart_fill_alpha"])))
+    if "chart_border_visible" in recipe:
+        chart.chart_area.border_visible = bool(recipe["chart_border_visible"])
+    if "chart_border_color" in recipe:
+        chart.chart_area.border_color = str(recipe["chart_border_color"])
+    if "chart_border_style" in recipe:
+        chart.chart_area.border_style = str(recipe["chart_border_style"])  # type: ignore[assignment]
+    if "chart_border_width" in recipe:
+        chart.chart_area.border_width = max(0.2, float(recipe["chart_border_width"]))
     if "plot_fill_visible" in recipe:
         chart.plot_area.fill_visible = bool(recipe["plot_fill_visible"])
     if "plot_fill_color" in recipe:
         chart.plot_area.fill_color = str(recipe["plot_fill_color"])
+    if "plot_fill_alpha" in recipe:
+        chart.plot_area.fill_alpha = max(0.0, min(1.0, float(recipe["plot_fill_alpha"])))
     if "plot_border_visible" in recipe:
         chart.plot_area.border_visible = bool(recipe["plot_border_visible"])
     if "plot_border_color" in recipe:
         chart.plot_area.border_color = str(recipe["plot_border_color"])
+    if "plot_border_style" in recipe:
+        chart.plot_area.border_style = str(recipe["plot_border_style"])  # type: ignore[assignment]
     if "plot_border_width" in recipe:
         chart.plot_area.border_width = float(recipe["plot_border_width"])
 

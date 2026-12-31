@@ -1492,7 +1492,8 @@ def create_plugin():
                 # Footer hidden on style tab, visible at consistent bottom slot on axis tab
                 window._switch_inspector_tab("style")
                 app.processEvents()
-                self.assertFalse(window.inspector_footer.isVisible())
+                self.assertTrue(window.inspector_footer.isVisible())
+                style_footer_geom = window.inspector_footer.geometry()
 
                 window._switch_inspector_tab("axis")
                 app.processEvents()
@@ -1500,6 +1501,7 @@ def create_plugin():
                 self.assertGreaterEqual(window.inspector_detail_btn.height(), 28)
                 self.assertLessEqual(window.inspector_detail_btn.height(), 38)
                 axis_footer_geom = window.inspector_footer.geometry()
+                self.assertEqual(style_footer_geom, axis_footer_geom)
 
                 # Open non-modal floating detail tool window
                 window.inspector_detail_btn.click()
@@ -4347,6 +4349,134 @@ def create_plugin():
                 self.assertEqual(doc.chart.series[0].bar_point_colors, {})
                 self.assertEqual(doc.chart.series[0].bar_point_hatches, {})
                 self.assertEqual(doc.chart.series[0].bar_point_hatch_colors, {})
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+
+    def test_style_detail_floating_window_controls(self) -> None:
+        from matplotlib.colors import to_rgba
+
+        app = ensure_qapp()
+        sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+
+                doc.chart.title = "テストタイトル"
+                doc.chart.title_visible = True
+                doc.chart.title_position_mode = "manual"
+                doc.chart.title_x = 0.42
+                doc.chart.title_y = 0.90
+                window._refresh_all_ui()
+                window._switch_inspector_tab("style")
+                app.processEvents()
+
+                self.assertTrue(window.inspector_footer.isVisible())
+                self.assertIn("体裁・枠", window.inspector_detail_btn.text())
+                window.inspector_detail_btn.click()
+                app.processEvents()
+
+                dlg = window.style_detail_dialog
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+                self.assertTrue(dlg.title_reset_pos_btn.isEnabled())
+
+                # Title style edits + reset position
+                dlg.title_size_spin.setValue(18.0)
+                dlg.title_color_btn.set_color("#1d4ed8")
+                dlg.title_color_btn.color_changed.emit("#1d4ed8")
+                dlg.title_bold_check.setChecked(False)
+                dlg.title_reset_pos_btn.click()
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertEqual(doc.chart.title_size, 18.0)
+                self.assertEqual(doc.chart.title_color, "#1d4ed8")
+                self.assertFalse(doc.chart.title_bold)
+                self.assertEqual(doc.chart.title_position_mode, "auto")
+                self.assertFalse(dlg.title_reset_pos_btn.isEnabled())
+
+                title_artist = window.canvas._chart_title_artist
+                self.assertIsNotNone(title_artist)
+                assert title_artist is not None
+                self.assertAlmostEqual(float(title_artist.get_fontsize()), 18.0)
+                self.assertEqual(title_artist.get_color(), "#1d4ed8")
+                self.assertEqual(title_artist.get_fontweight(), "normal")
+
+                # ChartArea & PlotArea details + sidebar sync
+                dlg.chart_fill_alpha_spin.setValue(80)
+                dlg.chart_border_check.setChecked(True)
+                dlg.chart_border_color_btn.set_color("#0f172a")
+                dlg.chart_border_color_btn.color_changed.emit("#0f172a")
+                dlg.chart_border_style_combo.setCurrentIndex(
+                    dlg.chart_border_style_combo.findData("dashed")
+                )
+                dlg.chart_border_width_spin.setValue(2.0)
+
+                dlg.plot_fill_alpha_spin.setValue(90)
+                dlg.plot_border_check.setChecked(True)
+                dlg.plot_border_style_combo.setCurrentIndex(
+                    dlg.plot_border_style_combo.findData("dotted")
+                )
+                dlg.plot_border_width_spin.setValue(1.5)
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                self.assertTrue(window.style_panel.plot_border_check.isChecked())
+                self.assertAlmostEqual(float(window.canvas.figure.patch.get_facecolor()[3]), 0.8, places=2)
+                self.assertTrue(
+                    np.allclose(window.canvas.figure.patch.get_edgecolor(), to_rgba("#0f172a"), atol=1e-3)
+                )
+                self.assertAlmostEqual(float(window.canvas.figure.patch.get_linewidth()), 2.0)
+                self.assertEqual(window.canvas.figure.patch.get_linestyle(), "--")
+
+                bg = window.canvas._plot_area_background
+                self.assertIsNotNone(bg)
+                assert bg is not None
+                self.assertAlmostEqual(float(bg.get_facecolor()[3]), 0.9, places=2)
+                self.assertAlmostEqual(float(bg.get_linewidth()), 1.5)
+                self.assertEqual(bg.get_linestyle(), ":")
+
+                # Undo / Redo
+                window.undo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.plot_area.border_width, 1.0)
+                window.redo()
+                app.processEvents()
+                self.assertAlmostEqual(doc.chart.plot_area.border_width, 1.5)
+
+                # Recipe capture/apply round-trip
+                recipe = capture_recipe_from_chart(doc.chart, "TestStyle")
+                fresh = ChartModel()
+                apply_recipe_to_chart(fresh, recipe)
+                self.assertAlmostEqual(fresh.title_size, 18.0)
+                self.assertEqual(fresh.title_color, "#1d4ed8")
+                self.assertFalse(fresh.title_bold)
+                self.assertTrue(fresh.chart_area.border_visible)
+                self.assertEqual(fresh.chart_area.border_style, "dashed")
+                self.assertEqual(fresh.plot_area.border_style, "dotted")
+
+                # AppState round-trip & legacy fallback
+                encoded = json.dumps(chart_to_app_state(doc.chart))
+                restored = chart_from_app_state(json.loads(encoded))
+                self.assertAlmostEqual(restored.title_size, 18.0)
+                self.assertEqual(restored.title_color, "#1d4ed8")
+                self.assertFalse(restored.title_bold)
+
+                legacy = json.loads(encoded)
+                for key in ("title_size", "title_color", "title_bold"):
+                    legacy["Chart"].pop(key, None)
+                legacy_chart = chart_from_app_state(legacy)
+                self.assertAlmostEqual(legacy_chart.title_size, 14.0)
+                self.assertEqual(legacy_chart.title_color, "#172033")
+                self.assertTrue(legacy_chart.title_bold)
             finally:
                 window.close()
                 window.deleteLater()

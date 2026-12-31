@@ -162,6 +162,9 @@ def chart_to_app_state(
             "title_position_mode": chart.title_position_mode,
             "title_x": chart.title_x,
             "title_y": chart.title_y,
+            "title_size": chart.title_size,
+            "title_color": chart.title_color,
+            "title_bold": chart.title_bold,
             "unified_chart_type": chart.unified_chart_type,
             "chart_type": chart.chart_type,
             "bar_placement": chart.bar_placement,
@@ -356,6 +359,9 @@ def chart_from_app_state(payload: dict[str, Any]) -> ChartModel:
         ),
         title_x=float(chart_data.get("title_x", 0.5)),
         title_y=float(chart_data.get("title_y", 0.96)),
+        title_size=max(6.0, float(chart_data.get("title_size", 14.0))),
+        title_color=str(chart_data.get("title_color") or "#172033"),
+        title_bold=bool(chart_data.get("title_bold", True)),
         unified_chart_type=str(chart_data.get("unified_chart_type") or ""),
         chart_type=chart_type,  # type: ignore[arg-type]
         bar_placement=bar_placement,  # type: ignore[arg-type]
