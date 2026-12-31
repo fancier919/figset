@@ -649,3 +649,18 @@ def color_dot_pixmap(color: str, size: int = 12, *, faded: bool = False) -> QPix
     painter.drawEllipse(1, 1, size - 2, size - 2)
     painter.end()
     return pix
+
+
+def configure_floating_dialog(dialog: QDialog) -> None:
+    """Configure a non-modal owned dialog with minimize, maximize, and close buttons."""
+
+    dialog.setWindowFlags(
+        Qt.WindowType.Dialog
+        | Qt.WindowType.WindowTitleHint
+        | Qt.WindowType.WindowSystemMenuHint
+        | Qt.WindowType.WindowMinimizeButtonHint
+        | Qt.WindowType.WindowMaximizeButtonHint
+        | Qt.WindowType.WindowCloseButtonHint
+    )
+    dialog.setModal(False)
+    dialog.setSizeGripEnabled(True)

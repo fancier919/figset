@@ -818,6 +818,38 @@ class ChartCanvas(FigureCanvas):
         finally:
             self.draw_idle()
 
+    def render_png_bytes(
+        self,
+        width_px: int,
+        height_px: int,
+        transparent_background: bool = False,
+        scale: float = 1.0,
+    ) -> bytes:
+        """Render the current figure to PNG bytes with an exact logical size."""
+
+        logical_dpi = 100
+        render_scale = max(1.0, min(2.0, float(scale)))
+        output_dpi = max(100, int(round(logical_dpi * render_scale)))
+        self._apply_chart_font(self._chart_model)
+        buffer = io.BytesIO()
+        with (
+            self._temporary_export_figure_size(width_px, height_px, logical_dpi),
+            self._temporary_export_background(transparent_background),
+            self._temporary_preview_overlay_visibility(),
+        ):
+            self.figure.savefig(
+                buffer,
+                format="png",
+                dpi=output_dpi,
+                facecolor=(
+                    "none"
+                    if transparent_background
+                    else self.figure.get_facecolor()
+                ),
+                transparent=transparent_background,
+            )
+        return buffer.getvalue()
+
     def _save_svg_with_vector_shapes(
         self,
         path: str,

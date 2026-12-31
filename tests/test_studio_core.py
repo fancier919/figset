@@ -4705,6 +4705,270 @@ def create_plugin():
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_state_gallery_uniform_scale_preview_switch_rename_delete_and_undo(self) -> None:
+        from figset.app_state import delete_app_state, set_app_state_label
+
+        app = ensure_qapp()
+        with tempfile.TemporaryDirectory() as tmp:
+            def make_chart(title: str, w: int, h: int) -> ChartModel:
+                c = ChartModel(
+                    title=title,
+                    chart_type="line",
+                    x_mode="value",
+                    coordinate_mode="xy",
+                    series=[
+                        SeriesData(
+                            key="s1",
+                            name="S1",
+                            chart_type="xlLine",
+                            render_kind="line",
+                            x_values=[1.0, 2.0, 3.0],
+                            y_values=[10.0, 20.0, 15.0],
+                            plot_order=1,
+                        )
+                    ],
+                )
+                c.sizes.chart_width_px = w
+                c.sizes.chart_height_px = h
+                return c
+
+            state_excel = {
+                "UnifiedChartType": "xlLine",
+                "ChartTitle": "Excel元",
+                "Serieses": {
+                    "s1": {
+                        "Name": "S1",
+                        "ChartType": "xlLine",
+                        "XValues": [1, 2, 3],
+                        "Values": [10, 20, 15],
+                    }
+                },
+            }
+            state_0 = chart_to_app_state(make_chart("正方形", 400, 400), source_key="FromExcel")
+            state_0["UpdatedAt"] = "2026-12-30T10:00:00+00:00"
+            state_1 = chart_to_app_state(make_chart("横長", 1000, 500), source_key="ByApp_0")
+            state_1["UpdatedAt"] = "2026-12-31T10:00:00+00:00"
+
+            multi_path = Path(tmp) / "multi_state.json"
+            multi_payload = {
+                "FromExcel": state_excel,
+                "ByApp_0": state_0,
+                "ByApp_1": state_1,
+            }
+            multi_path.write_text(
+                json.dumps(multi_payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.show()
+                app.processEvents()
+                # Toolbar state controls are always visible from startup (disabled until file open)
+                self.assertTrue(window.top_state_combo.isVisible())
+                self.assertTrue(window.top_state_gallery_btn.isVisible())
+                self.assertFalse(window.top_state_combo.isEnabled())
+                self.assertFalse(window.top_state_gallery_btn.isEnabled())
+
+                # Single-state file enables gallery button while keeping combo disabled
+                single_path = Path(tmp) / "single.json"
+                single_path.write_text(json.dumps(state_excel, ensure_ascii=False), encoding="utf-8")
+                window.open_files([single_path])
+                app.processEvents()
+                self.assertTrue(window.top_state_combo.isVisible())
+                self.assertTrue(window.top_state_gallery_btn.isVisible())
+                self.assertFalse(window.top_state_combo.isEnabled())
+                self.assertTrue(window.top_state_gallery_btn.isEnabled())
+
+                # Multi-state file enables both without popping in
+                window.open_files([multi_path])
+                doc = window.active_document()
+                assert doc is not None
+                app.processEvents()
+
+                self.assertEqual(doc.source_key, "ByApp_1")
+                self.assertTrue(window.top_state_combo.isVisible())
+                self.assertTrue(window.top_state_gallery_btn.isVisible())
+                self.assertTrue(window.top_state_combo.isEnabled())
+                self.assertTrue(window.top_state_gallery_btn.isEnabled())
+
+                # Open State Gallery and render all thumbnails
+                window.open_state_gallery_dialog()
+                dlg = window.state_gallery_dialog
+                dlg.render_all_pending()
+                app.processEvents()
+
+                self.assertTrue(dlg.isVisible())
+                self.assertFalse(dlg.isModal())
+                cards = dlg.cards()
+                self.assertEqual(sorted(cards.keys()), ["ByApp_0", "ByApp_1", "FromExcel"])
+                for key, card in cards.items():
+                    pm = card.image_label.pixmap()
+                    self.assertFalse(pm.isNull(), f"pixmap missing for {key}")
+
+                # Uniform scale Pinboard check: cards hug their own scaled chart size & never overlap
+                c_excel = cards["FromExcel"]
+                c_sq = cards["ByApp_0"]
+                c_wide = cards["ByApp_1"]
+                self.assertGreater(c_wide.width(), c_sq.width() + 80)
+                ratio_sq = c_sq.image_label.width() / c_sq.entry.width_px
+                ratio_wide = c_wide.image_label.width() / c_wide.entry.width_px
+                self.assertAlmostEqual(ratio_sq, ratio_wide, delta=0.02)
+                card_list = list(cards.values())
+                for i in range(len(card_list)):
+                    for j in range(i + 1, len(card_list)):
+                        self.assertFalse(
+                            card_list[i].geometry().intersects(card_list[j].geometry()),
+                            f"Pinboard cards overlap: {card_list[i].entry.key} vs {card_list[j].entry.key}",
+                        )
+
+                # Individual fit scales the smaller 400x400 card larger inside the slot
+                uniform_sq_w = c_sq.image_label.width()
+                dlg.scale_mode_seg._buttons["fit"].click()
+                app.processEvents()
+                self.assertGreater(c_sq.image_label.width(), uniform_sq_w)
+                dlg.scale_mode_seg._buttons["uniform"].click()
+                app.processEvents()
+                self.assertEqual(c_sq.image_label.width(), uniform_sq_w)
+
+                # Excel source entry disables rename & delete buttons
+                self.assertFalse(c_excel.rename_btn.isEnabled())
+                self.assertFalse(c_excel.delete_btn.isEnabled())
+                self.assertTrue(c_sq.rename_btn.isEnabled())
+                self.assertTrue(c_sq.delete_btn.isEnabled())
+                self.assertFalse(set_app_state_label(doc.payload, "FromExcel", "NG"))
+                self.assertFalse(delete_app_state(doc.payload, "FromExcel"))
+
+                # Single-click / expand button opens separate enlarged preview window
+                c_sq.expand_btn.click()
+                app.processEvents()
+                preview = dlg.preview_dialog
+                self.assertTrue(preview.isVisible())
+                self.assertEqual(preview.current_key(), "ByApp_0")
+                self.assertFalse(preview.image_label.pixmap().isNull())
+                self.assertTrue(preview.switch_btn.isEnabled())
+
+                preview.zoom_seg._buttons["actual"].click()
+                app.processEvents()
+                self.assertEqual(preview.image_label.width(), 400)
+                preview.zoom_seg._buttons["fit"].click()
+                app.processEvents()
+
+                # Make unsaved edit on ByApp_1: live unsaved card appears in gallery
+                doc.chart.title = "未保存の編集"
+                window._record_edit(doc, sync_panels=False)
+                dlg.render_all_pending()
+                app.processEvents()
+                self.assertTrue(doc.dirty)
+                self.assertIn("__live__", dlg.cards())
+                self.assertIn("ByApp_1", dlg.cards())
+                self.assertTrue(dlg.cards()["__live__"].entry.is_live_unsaved)
+                self.assertTrue(dlg.cards()["ByApp_1"].entry.is_saved_counterpart)
+                preview.switch_btn.click()
+                app.processEvents()
+
+                self.assertFalse(preview.isVisible())
+                self.assertFalse(dlg.isVisible())
+                self.assertFalse(window.act_state_gallery.isChecked())
+                self.assertEqual(doc.source_key, "ByApp_0")
+                self.assertEqual(doc.chart.sizes.chart_width_px, 400)
+                self.assertFalse(doc.dirty)
+
+                # Re-open gallery: live unsaved card is gone after switch
+                window.open_state_gallery_dialog()
+                dlg.render_all_pending()
+                app.processEvents()
+                self.assertNotIn("__live__", dlg.cards())
+
+                # Undo restores ByApp_1 + unsaved edit; Redo returns to ByApp_0
+                window.undo()
+                app.processEvents()
+                self.assertEqual(doc.source_key, "ByApp_1")
+                self.assertEqual(doc.chart.title, "未保存の編集")
+                window.redo()
+                app.processEvents()
+                self.assertEqual(doc.source_key, "ByApp_0")
+                self.assertEqual(doc.chart.sizes.chart_width_px, 400)
+
+                # Double-click switches immediately and closes both gallery & preview
+                preview.hide()
+                app.processEvents()
+                dlg.cards()["ByApp_1"].double_clicked.emit("ByApp_1")
+                app.processEvents()
+                self.assertEqual(doc.source_key, "ByApp_1")
+                self.assertFalse(preview.isVisible())
+                self.assertFalse(dlg.isVisible())
+
+                # Re-open gallery for rename/delete checks
+                window.open_state_gallery_dialog()
+                dlg.render_all_pending()
+                app.processEvents()
+
+                # Rename ByApp_0 persists to disk and updates combo/card text
+                dlg.state_rename_requested.emit("ByApp_0", "論文1段幅")
+                app.processEvents()
+                self.assertEqual(dlg.cards()["ByApp_0"].entry.display_name, "論文1段幅 (ByApp_0)")
+                combo_texts = [
+                    window.top_state_combo.itemText(i)
+                    for i in range(window.top_state_combo.count())
+                ]
+                self.assertIn("論文1段幅 (ByApp_0)", combo_texts)
+                disk_after_rename = json.loads(multi_path.read_text(encoding="utf-8"))
+                self.assertEqual(disk_after_rename["ByApp_0"]["Label"], "論文1段幅")
+
+                # Delete non-active ByApp_0 removes from payload, gallery, and disk
+                dlg.state_delete_requested.emit("ByApp_0")
+                app.processEvents()
+                self.assertNotIn("ByApp_0", doc.payload)
+                self.assertEqual(sorted(dlg.cards().keys()), ["ByApp_1", "FromExcel"])
+                disk_after_delete = json.loads(multi_path.read_text(encoding="utf-8"))
+                self.assertNotIn("ByApp_0", disk_after_delete)
+
+                # Delete currently active ByApp_1 keeps displayed chart and marks dirty
+                kept_title = doc.chart.title
+                dlg.state_delete_requested.emit("ByApp_1")
+                app.processEvents()
+                self.assertNotIn("ByApp_1", doc.payload)
+                self.assertEqual(doc.source_key, "FromExcel")
+                self.assertTrue(doc.dirty)
+                self.assertEqual(doc.chart.title, kept_title)
+
+                # Bundled samples include samples/gallery_demo.json alongside tests/data
+                window._open_bundled_samples()
+                app.processEvents()
+                opened_names = {d.display_name for d in window._documents}
+                self.assertIn("gallery_demo.json", opened_names)
+                self.assertIn("test_all_series_secondary_axes.json", opened_names)
+
+                # All 9 floating dialogs allow minimize, maximize, and close (not Tool)
+                floating_dialogs = (
+                    window.style_detail_dialog,
+                    window.axis_detail_dialog,
+                    window.series_detail_dialog,
+                    window.legend_detail_dialog,
+                    window.data_points_dialog,
+                    window.annotations_dialog,
+                    window.mpl_commands_dialog,
+                    window.state_gallery_dialog,
+                    window.state_gallery_dialog.preview_dialog,
+                )
+                for fdlg in floating_dialogs:
+                    flags = fdlg.windowFlags()
+                    self.assertNotEqual(
+                        flags & Qt.WindowType.WindowType_Mask,
+                        Qt.WindowType.Tool,
+                        f"{fdlg.__class__.__name__} should not be a Tool window",
+                    )
+                    self.assertTrue(bool(flags & Qt.WindowType.WindowMinimizeButtonHint))
+                    self.assertTrue(bool(flags & Qt.WindowType.WindowMaximizeButtonHint))
+                    self.assertTrue(bool(flags & Qt.WindowType.WindowCloseButtonHint))
+                    self.assertFalse(fdlg.isModal())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

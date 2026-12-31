@@ -54,6 +54,7 @@ from .widgets import (
     ScrubLabel,
     SectionCard,
     color_dot_pixmap,
+    configure_floating_dialog,
 )
 
 
@@ -77,9 +78,7 @@ class DataPointsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("データ点の個別表示・非表示")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowType.Tool)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(400, 340)
 
         self._chart: ChartModel | None = None

@@ -37,6 +37,7 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     color_dot_pixmap,
+    configure_floating_dialog,
 )
 
 LEGEND_BORDER_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
@@ -93,6 +94,7 @@ class LegendExtraPanel(QWidget):
     chart_edited = Signal(str)
     state_selected = Signal(str)
     save_state_requested = Signal()
+    state_gallery_requested = Signal()
     toast_requested = Signal(str)
     data_points_requested = Signal()
 
@@ -254,9 +256,13 @@ class LegendExtraPanel(QWidget):
         state_card = SectionCard("状態履歴 (JSON内 ByApp 保存)", collapsible=True, collapsed=True)
         self.state_combo = NoWheelComboBox()
         self.state_combo.currentIndexChanged.connect(self._on_state_picked)
+        self.open_state_gallery_btn = QPushButton("状態ギャラリーを開く...")
+        self.open_state_gallery_btn.setObjectName("subtleChip")
+        self.open_state_gallery_btn.clicked.connect(self.state_gallery_requested)
         self.save_state_btn = QPushButton("状態を保存 (Ctrl+S)")
         self.save_state_btn.clicked.connect(self.save_state_requested)
         state_card.add_row("読込状態", self.state_combo, label_width=68)
+        state_card.add_widget(self.open_state_gallery_btn)
         state_card.add_widget(self.save_state_btn)
         root.addWidget(state_card)
 
@@ -297,12 +303,20 @@ class LegendExtraPanel(QWidget):
 
         root.addStretch(1)
 
-    def set_states(self, state_keys: list[str], current_key: str) -> None:
+    def set_states(
+        self,
+        state_items: list[tuple[str, str]] | list[str],
+        current_key: str,
+    ) -> None:
         self._syncing = True
         try:
             self.state_combo.clear()
-            for key in state_keys:
-                self.state_combo.addItem(key, key)
+            for item in state_items:
+                if isinstance(item, tuple):
+                    key, display = item
+                else:
+                    key, display = item, item
+                self.state_combo.addItem(display, key)
             idx = self.state_combo.findData(current_key)
             if idx >= 0:
                 self.state_combo.setCurrentIndex(idx)
@@ -730,9 +744,7 @@ class LegendDetailDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("凡例の詳細・マトリクス凡例表")
-        self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(380, 260)
 
         self._positioned_once = False

@@ -35,6 +35,7 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     color_dot_pixmap,
+    configure_floating_dialog,
 )
 
 DATA_LABEL_CONTENT_ITEMS: tuple[tuple[str, str], ...] = (
@@ -747,9 +748,7 @@ class SeriesDetailDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("系列の詳細設定")
-        self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(360, 260)
 
         self._positioned_once = False

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from .models import ChartModel, MplPostCommand
 from .mpl_post_commands import MplPostCommandError, parse_mpl_post_command
-from .widgets import NoWheelComboBox, SectionCard
+from .widgets import NoWheelComboBox, SectionCard, configure_floating_dialog
 
 
 _SNIPPETS: tuple[tuple[str, str], ...] = (
@@ -104,9 +104,7 @@ class MplCommandsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("MPLコマンド（追加描画・微調整）")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowType.Tool)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(400, 420)
 
         self._chart: ChartModel | None = None

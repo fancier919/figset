@@ -13,6 +13,7 @@ from PySide6.QtGui import QAction, QCursor, QDragEnterEvent, QDropEvent, QKeyEve
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -37,10 +38,17 @@ from .app_state import (
     app_state_keys,
     chart_from_app_state,
     chart_to_app_state,
+    delete_app_state,
+    format_state_display_name,
+    from_excel_key,
     from_excel_keys,
+    is_app_state_key,
     is_wrapped_payload,
+    latest_app_state_key,
     next_app_state_key,
     select_chart_payload,
+    set_app_state_label,
+    state_keys_in_order,
 )
 from .data_points_dialog import DataPointsDialog
 from .data_view import set_points_visible
@@ -53,6 +61,7 @@ from .panel_axis import AxisDetailDialog, AxisPanel
 from .panel_legend import LegendDetailDialog, LegendExtraPanel
 from .panel_series import SeriesDetailDialog, SeriesPanel
 from .panel_style import StyleDetailDialog, StyleFramePanel
+from .state_gallery_dialog import StateGalleryDialog
 from .plot_geometry import resolved_plot_rect_px
 from .plugins import (
     DEFAULT_PLUGINS_DIR,
@@ -220,11 +229,24 @@ class FigSetStudioWindow(QMainWindow):
         layout.addWidget(self._plugin_toolbar_container)
 
         self.top_state_combo = NoWheelComboBox()
-        self.top_state_combo.setMinimumWidth(84)
+        self.top_state_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.top_state_combo.setMinimumContentsLength(5)
+        self.top_state_combo.setMinimumWidth(60)
+        self.top_state_combo.setMaximumWidth(148)
         self.top_state_combo.setToolTip("JSON内の状態 (FromExcel / ByApp) を切替")
+        self.top_state_combo.addItem("状態なし", "")
+        self.top_state_combo.setEnabled(False)
         self.top_state_combo.currentIndexChanged.connect(self._on_top_state_changed)
-        self.top_state_combo.hide()
         layout.addWidget(self.top_state_combo)
+
+        self.top_state_gallery_btn = QPushButton("ギャラリー")
+        self.top_state_gallery_btn.setObjectName("toolbarButton")
+        self.top_state_gallery_btn.setToolTip("JSON内の保存状態を同一縮尺ギャラリーで比較・切替")
+        self.top_state_gallery_btn.setEnabled(False)
+        self.top_state_gallery_btn.clicked.connect(self.open_state_gallery_dialog)
+        layout.addWidget(self.top_state_gallery_btn)
 
         self.undo_btn = QPushButton("戻る")
         self.undo_btn.setObjectName("toolbarButton")
@@ -266,11 +288,16 @@ class FigSetStudioWindow(QMainWindow):
         self.act_mpl_commands = QAction("MPLコマンド...", self)
         self.act_mpl_commands.setCheckable(True)
         self.act_mpl_commands.toggled.connect(self._on_mpl_commands_toggled)
+        self.act_state_gallery = QAction("状態ギャラリー...", self)
+        self.act_state_gallery.setCheckable(True)
+        self.act_state_gallery.toggled.connect(self._on_state_gallery_toggled)
         self.tools_menu.addAction(self.act_plot_lock)
         self.tools_menu.addSeparator()
         self.tools_menu.addAction(self.act_data_points)
         self.tools_menu.addAction(self.act_annotations)
         self.tools_menu.addAction(self.act_mpl_commands)
+        self.tools_menu.addSeparator()
+        self.tools_menu.addAction(self.act_state_gallery)
         self.tools_menu_btn.setMenu(self.tools_menu)
 
         layout.addWidget(self.top_recipe_menu_btn)
@@ -538,6 +565,7 @@ class FigSetStudioWindow(QMainWindow):
             parent=self,
         )
         self.mpl_commands_dialog = MplCommandsDialog(parent=self)
+        self.state_gallery_dialog = StateGalleryDialog(mapper=self.mapper, parent=self)
 
         self.style_panel.chart_edited.connect(self._on_style_panel_chart_edited)
         self.style_panel.plot_lock_toggled.connect(self._on_plot_lock_toggled)
@@ -562,6 +590,7 @@ class FigSetStudioWindow(QMainWindow):
         self.legend_detail_dialog.chart_edited.connect(self._on_legend_detail_chart_edited)
         self.legend_panel.state_selected.connect(self._switch_active_state)
         self.legend_panel.save_state_requested.connect(self._save_state_to_current_file)
+        self.legend_panel.state_gallery_requested.connect(self.open_state_gallery_dialog)
         self.legend_panel.toast_requested.connect(self._show_toast)
         self.legend_panel.data_points_requested.connect(self.open_data_points_dialog)
         self.data_points_dialog.chart_edited.connect(self._on_data_points_chart_edited)
@@ -583,6 +612,19 @@ class FigSetStudioWindow(QMainWindow):
         )
         self.mpl_commands_dialog.chart_edited.connect(
             self._on_mpl_commands_chart_edited
+        )
+        self.state_gallery_dialog.state_switch_requested.connect(self._switch_active_state)
+        self.state_gallery_dialog.state_rename_requested.connect(
+            self._rename_state_in_current_file
+        )
+        self.state_gallery_dialog.state_delete_requested.connect(
+            self._delete_state_in_current_file
+        )
+        self.state_gallery_dialog.save_state_requested.connect(
+            self._save_state_to_current_file
+        )
+        self.state_gallery_dialog.visibility_changed.connect(
+            self._on_state_gallery_visibility_changed
         )
         self.mpl_commands_dialog.dialog_visibility_changed.connect(
             self._on_mpl_commands_visibility_changed
@@ -891,8 +933,11 @@ class FigSetStudioWindow(QMainWindow):
             self.open_files([Path(f) for f in files])
 
     def _open_bundled_samples(self) -> None:
-        sample_dir = Path(__file__).resolve().parents[2] / "tests" / "data"
-        samples = sorted(sample_dir.glob("*.json"))
+        repo_root = Path(__file__).resolve().parents[2]
+        samples: list[Path] = []
+        for sample_dir in (repo_root / "tests" / "data", repo_root / "samples"):
+            if sample_dir.is_dir():
+                samples.extend(sorted(sample_dir.glob("*.json")))
         if not samples:
             QMessageBox.information(self, "サンプル", "サンプルJSONが見つかりませんでした。")
             return
@@ -973,14 +1018,19 @@ class FigSetStudioWindow(QMainWindow):
         return {
             "state": state,
             "visible_series": sorted(doc.visible_series),
+            "source_key": doc.source_key,
         }
 
     def _apply_snapshot(self, doc: ChartDocument, snapshot: dict[str, Any]) -> None:
         doc.chart = chart_from_app_state(snapshot["state"])
         doc.visible_series = set(snapshot.get("visible_series", []))
+        snap_source_key = snapshot.get("source_key")
+        if isinstance(snap_source_key, str) and snap_source_key:
+            doc.source_key = snap_source_key
         doc.last_snapshot = deepcopy(snapshot)
 
     def _record_edit(self, doc: ChartDocument, *, sync_panels: bool = False) -> None:
+        was_dirty = doc.dirty
         current = self._snapshot_for(doc)
         if doc.last_snapshot is not None and current != doc.last_snapshot:
             doc.undo_stack.append(deepcopy(doc.last_snapshot))
@@ -994,6 +1044,8 @@ class FigSetStudioWindow(QMainWindow):
         self._update_geometry_readout()
         if sync_panels:
             self._populate_panels()
+        if self.state_gallery_dialog.isVisible() and (not was_dirty or doc.dirty):
+            self._sync_state_gallery()
         self._schedule_redraw()
 
     def _on_chart_edited(self, _description: str) -> None:
@@ -1619,20 +1671,129 @@ class FigSetStudioWindow(QMainWindow):
 
     def _switch_active_state(self, key: str) -> None:
         doc = self.active_document()
-        if doc is None or not key or key == doc.source_key:
+        if doc is None or not key:
             return
-        target = doc.payload.get(key)
+        if key == doc.source_key and not doc.dirty:
+            return
+        if is_wrapped_payload(doc.payload):
+            target = doc.payload.get(key)
+        else:
+            target = doc.payload
         if not isinstance(target, dict):
             return
+        if doc.last_snapshot is not None:
+            doc.undo_stack.append(deepcopy(doc.last_snapshot))
+            if len(doc.undo_stack) > UNDO_LIMIT:
+                doc.undo_stack = doc.undo_stack[-UNDO_LIMIT:]
+            doc.redo_stack.clear()
         doc.chart = self.mapper.map(target)
         doc.source_key = key
         doc.visible_series = {s.key for s in doc.chart.series if not s.is_filtered}
-        doc.undo_stack.clear()
-        doc.redo_stack.clear()
         doc.last_snapshot = self._snapshot_for(doc)
         doc.dirty = False
         self._refresh_all_ui()
-        self._show_toast(f"状態「{key}」に切り替えました")
+        display_name = format_state_display_name(doc.payload, key)
+        self._show_toast(f"状態「{display_name}」に切り替えました")
+
+    def open_state_gallery_dialog(self) -> None:
+        doc = self.active_document()
+        if doc is None:
+            self._show_toast("先にJSONファイルを開いてください")
+            return
+        self._sync_state_gallery()
+        self.state_gallery_dialog.present_near(self)
+
+    def _sync_state_gallery(self) -> None:
+        doc = self.active_document()
+        if doc is None:
+            self.state_gallery_dialog.populate(None, "")
+            return
+        self.state_gallery_dialog.populate(
+            doc.payload,
+            doc.source_key,
+            doc_name=doc.display_name,
+            doc_dirty=doc.dirty,
+            live_chart=doc.chart,
+            live_visible_series=doc.visible_series,
+            mapper=self.mapper,
+        )
+
+    def _on_state_gallery_toggled(self, checked: bool) -> None:
+        if self._syncing_chrome:
+            return
+        if checked:
+            if self.active_document() is None:
+                self._syncing_chrome = True
+                try:
+                    self.act_state_gallery.setChecked(False)
+                finally:
+                    self._syncing_chrome = False
+                self._show_toast("先にJSONファイルを開いてください")
+                return
+            self.open_state_gallery_dialog()
+        else:
+            self.state_gallery_dialog.hide()
+
+    def _on_state_gallery_visibility_changed(self, visible: bool) -> None:
+        self._syncing_chrome = True
+        try:
+            self.act_state_gallery.setChecked(visible)
+        finally:
+            self._syncing_chrome = False
+
+    def _rename_state_in_current_file(self, key: str, label: str) -> None:
+        doc = self.active_document()
+        if doc is None or not is_app_state_key(key):
+            return
+        old_payload = deepcopy(doc.payload)
+        if not set_app_state_label(doc.payload, key, label):
+            return
+        if doc.path is not None:
+            try:
+                doc.path.write_text(
+                    json.dumps(doc.payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                doc.payload = old_payload
+                QMessageBox.warning(self, "保存エラー", f"状態名の保存に失敗しました。\n{exc}")
+                return
+        self._refresh_state_selectors()
+        if self.state_gallery_dialog.isVisible():
+            self._sync_state_gallery()
+        display_name = format_state_display_name(doc.payload, key)
+        self._show_toast(f"状態名を「{display_name}」に更新しました")
+
+    def _delete_state_in_current_file(self, key: str) -> None:
+        doc = self.active_document()
+        if doc is None or not is_app_state_key(key):
+            return
+        old_payload = deepcopy(doc.payload)
+        if not delete_app_state(doc.payload, key):
+            return
+        if doc.path is not None:
+            try:
+                doc.path.write_text(
+                    json.dumps(doc.payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                doc.payload = old_payload
+                QMessageBox.warning(self, "保存エラー", f"状態の削除保存に失敗しました。\n{exc}")
+                return
+        if doc.source_key == key:
+            doc.source_key = (
+                latest_app_state_key(doc.payload)
+                or from_excel_key(doc.payload)
+                or "legacy"
+            )
+            doc.dirty = True
+            doc.last_snapshot = self._snapshot_for(doc)
+        self._refresh_state_selectors()
+        self._rebuild_tab_strip()
+        if self.state_gallery_dialog.isVisible():
+            self._sync_state_gallery()
+        self._show_toast(f"状態「{key}」を削除しました")
 
     def _on_top_state_changed(self) -> None:
         if self._syncing_chrome:
@@ -2299,12 +2460,15 @@ class FigSetStudioWindow(QMainWindow):
         self.act_data_points.setEnabled(has_doc)
         self.act_annotations.setEnabled(has_doc)
         self.act_mpl_commands.setEnabled(has_doc)
+        self.act_state_gallery.setEnabled(has_doc)
         if not has_doc and self.data_points_dialog.isVisible():
             self.data_points_dialog.hide()
         if not has_doc and self.annotations_dialog.isVisible():
             self.annotations_dialog.hide()
         if not has_doc and self.mpl_commands_dialog.isVisible():
             self.mpl_commands_dialog.hide()
+        if not has_doc and self.state_gallery_dialog.isVisible():
+            self.state_gallery_dialog.hide()
         for btn, requires_doc in self._plugin_action_buttons:
             btn.setEnabled(has_doc if requires_doc else True)
 
@@ -2317,6 +2481,8 @@ class FigSetStudioWindow(QMainWindow):
         self._redraw_active_canvas()
         self._sync_canvas_point_mode()
         self._notify_plugins_active_changed()
+        if has_doc and self.state_gallery_dialog.isVisible():
+            self._sync_state_gallery()
 
     def _populate_panels(self) -> None:
         doc = self.active_document()
@@ -2353,19 +2519,23 @@ class FigSetStudioWindow(QMainWindow):
         try:
             self.top_state_combo.clear()
             if doc is None:
-                self.top_state_combo.hide()
+                self.top_state_combo.addItem("状態なし", "")
+                self.top_state_combo.setEnabled(False)
+                self.top_state_gallery_btn.setEnabled(False)
                 self.legend_panel.set_states([], "")
                 return
-            keys = [*from_excel_keys(doc.payload), *app_state_keys(doc.payload)]
+            keys = state_keys_in_order(doc.payload)
             if not keys:
                 keys = [doc.source_key]
-            for k in keys:
-                self.top_state_combo.addItem(k, k)
+            items = [(k, format_state_display_name(doc.payload, k)) for k in keys]
+            for k, display in items:
+                self.top_state_combo.addItem(display, k)
             idx = self.top_state_combo.findData(doc.source_key)
             if idx >= 0:
                 self.top_state_combo.setCurrentIndex(idx)
-            self.top_state_combo.setVisible(len(keys) > 1)
-            self.legend_panel.set_states(keys, doc.source_key)
+            self.top_state_combo.setEnabled(len(keys) > 1)
+            self.top_state_gallery_btn.setEnabled(True)
+            self.legend_panel.set_states(items, doc.source_key)
         finally:
             self._syncing_chrome = False
 
@@ -2437,4 +2607,5 @@ class FigSetStudioWindow(QMainWindow):
         self.axis_detail_dialog.close()
         self.series_detail_dialog.close()
         self.legend_detail_dialog.close()
+        self.state_gallery_dialog.close()
         super().closeEvent(event)

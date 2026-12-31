@@ -34,6 +34,7 @@ from .widgets import (
     ScrubLabel,
     SectionCard,
     SegmentedControl,
+    configure_floating_dialog,
 )
 
 
@@ -98,9 +99,7 @@ class AnnotationsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("注釈・図形")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowType.Tool)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(390, 380)
 
         self._limits_provider = limits_provider

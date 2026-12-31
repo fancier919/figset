@@ -38,6 +38,7 @@ from .widgets import (
     ScrubLabel,
     SectionCard,
     SegmentedControl,
+    configure_floating_dialog,
 )
 
 
@@ -896,9 +897,7 @@ class AxisDetailDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("軸の詳細スタイル")
-        self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.setModal(False)
-        self.setSizeGripEnabled(True)
+        configure_floating_dialog(self)
         self.setMinimumSize(360, 260)
 
         self._positioned_once = False

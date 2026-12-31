@@ -138,9 +138,85 @@ def app_state_keys(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+def is_app_state_key(key: str) -> bool:
+    """Return whether a wrapper key refers to a saved ByApp_N state."""
+
+    return key.startswith(APP_STATE_PREFIX)
+
+
+def state_keys_in_order(payload: dict[str, Any]) -> list[str]:
+    """Return FromExcel* keys followed by ByApp_N keys in numeric order."""
+
+    return [
+        *from_excel_keys(payload),
+        *sorted(app_state_keys(payload), key=_app_state_index),
+    ]
+
+
+def state_label(payload: dict[str, Any], key: str) -> str:
+    """Return the user-assigned label for a saved state key, if any."""
+
+    entry = payload.get(key)
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("Label") or "").strip()
+
+
+def format_state_display_name(payload: dict[str, Any], key: str) -> str:
+    """Return a user-facing display name combining Label and wrapper key."""
+
+    label = state_label(payload, key)
+    return f"{label} ({key})" if label else key
+
+
+def state_timestamp_text(payload: dict[str, Any], key: str) -> str:
+    """Return local formatted UpdatedAt/CreatedAt timestamp text for a state."""
+
+    entry = payload.get(key)
+    if not isinstance(entry, dict):
+        return ""
+    for field_name in ("UpdatedAt", "CreatedAt"):
+        raw_value = entry.get(field_name)
+        if not isinstance(raw_value, str):
+            continue
+        parsed = _parse_iso_datetime(raw_value)
+        if parsed is not None:
+            return parsed.astimezone().strftime("%Y/%m/%d %H:%M")
+    return ""
+
+
+def set_app_state_label(payload: dict[str, Any], key: str, label: str) -> bool:
+    """Set or clear the Label on a ByApp_N entry; return True if changed."""
+
+    if not is_app_state_key(key):
+        return False
+    entry = payload.get(key)
+    if not isinstance(entry, dict):
+        return False
+    clean = str(label or "").strip()
+    old = str(entry.get("Label") or "").strip()
+    if clean == old:
+        return False
+    if clean:
+        entry["Label"] = clean
+    else:
+        entry.pop("Label", None)
+    return True
+
+
+def delete_app_state(payload: dict[str, Any], key: str) -> bool:
+    """Delete a ByApp_N entry from a wrapped payload; never deletes FromExcel*."""
+
+    if not is_app_state_key(key) or key not in payload:
+        return False
+    del payload[key]
+    return True
+
+
 def chart_to_app_state(
     chart: ChartModel,
     source_key: str = FROM_EXCEL_KEY,
+    label: str = "",
 ) -> dict[str, Any]:
     """Return a standalone application state payload for a chart model."""
 
@@ -148,7 +224,7 @@ def chart_to_app_state(
     # Preserve fields written by other versions without interpreting them.
     original_chart = chart.raw.get("Chart")
     extra_fields = deepcopy(original_chart) if isinstance(original_chart, dict) else {}
-    return {
+    state: dict[str, Any] = {
         "SchemaVersion": APP_STATE_SCHEMA_VERSION,
         "Kind": APP_STATE_KIND,
         "Source": source_key,
@@ -226,6 +302,10 @@ def chart_to_app_state(
             ],
         },
     }
+    clean_label = str(label or "").strip()
+    if clean_label:
+        state["Label"] = clean_label
+    return state
 
 
 def dataclass_to_dict(
