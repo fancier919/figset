@@ -42,6 +42,7 @@ def studio_stylesheet(font_stack: str) -> str:
     }
     QWidget {
         font-family: __FONT_STACK__;
+        font-size: 12px;
     }
 
     /* Top Command Bar */

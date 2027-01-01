@@ -34,6 +34,8 @@ def main() -> int:
 
     _set_windows_app_id()
     app = QApplication(sys.argv)
+    if sys.platform != "win32":
+        app.setStyle("Fusion")
     icon = load_app_icon()
     if not icon.isNull():
         app.setWindowIcon(icon)
