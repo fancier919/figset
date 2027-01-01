@@ -13,6 +13,12 @@ from matplotlib.lines import Line2D
 from .models import AxisSettings, SeriesData
 
 
+AXIS_LABEL_PAD_MIN = -20.0
+AXIS_LABEL_PAD_MAX = 80.0
+TICK_LABEL_PAD_MIN = -20.0
+TICK_LABEL_PAD_MAX = 60.0
+
+
 def resolve_tick_label_override(
     value: float,
     formatted: str,
