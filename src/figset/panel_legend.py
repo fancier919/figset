@@ -38,6 +38,7 @@ from .widgets import (
     SegmentedControl,
     color_dot_pixmap,
     configure_floating_dialog,
+    present_floating_dialog,
 )
 
 LEGEND_BORDER_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
@@ -1241,24 +1242,18 @@ class LegendDetailDialog(QDialog):
     def present_near(self, anchor: QWidget | None) -> None:
         """Show the non-modal tool window near the upper-right of the canvas."""
 
-        if not self._positioned_once and anchor is not None:
-            screen = anchor.screen() or QApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else None
-            target_w = max(430, self.minimumWidth())
-            max_h = int(avail.height() * 0.78) if avail is not None else 560
-            target_h = max(320, min(520, max_h))
-            self.resize(target_w, target_h)
-            frame = anchor.frameGeometry()
-            x = frame.right() - target_w - 370
-            y = frame.top() + 140
-            if avail is not None:
-                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
-                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
-            self.move(QPoint(x, y))
-            self._positioned_once = True
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        present_floating_dialog(
+            self,
+            anchor,
+            placement="right",
+            target_width=430,
+            target_height=520,
+            min_height=320,
+            max_height_ratio=0.78,
+            fallback_max_height=560,
+            right_margin=370,
+            top_offset=140,
+        )
 
     def _on_legend_style_changed(self) -> None:
         if self._syncing or self._chart is None:

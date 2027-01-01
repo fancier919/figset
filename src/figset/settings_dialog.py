@@ -28,6 +28,7 @@ from .widgets import (
     NoWheelComboBox,
     SectionCard,
     configure_floating_dialog,
+    present_floating_dialog,
     default_spinbox_settings,
     normalize_spinbox_settings,
 )
@@ -322,19 +323,4 @@ class SettingsDialog(QDialog):
         self.spinbox_settings_changed.emit(defaults)
 
     def present_near(self, anchor: QWidget | None) -> None:
-        if not self._positioned_once and anchor is not None:
-            screen = anchor.screen() or QApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else None
-            w = self.width()
-            h = self.height()
-            frame = anchor.frameGeometry()
-            x = frame.center().x() - w // 2
-            y = frame.center().y() - h // 2
-            if avail is not None:
-                x = max(avail.left() + 16, min(x, avail.right() - w - 16))
-                y = max(avail.top() + 16, min(y, avail.bottom() - h - 16))
-            self.move(QPoint(x, y))
-            self._positioned_once = True
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        present_floating_dialog(self, anchor, placement="center")

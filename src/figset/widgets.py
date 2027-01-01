@@ -6,7 +6,7 @@ from copy import deepcopy
 import math
 from typing import Any, Iterable, Literal
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -915,3 +915,60 @@ def configure_floating_dialog(dialog: QDialog) -> None:
     )
     dialog.setModal(False)
     dialog.setSizeGripEnabled(True)
+
+
+def present_floating_dialog(
+    dialog: QWidget,
+    anchor: QWidget | None,
+    *,
+    placement: str = "center",
+    target_width: int | None = None,
+    target_height: int | None = None,
+    min_height: int | None = None,
+    max_height_ratio: float | None = None,
+    fallback_max_height: int = 600,
+    right_margin: int = 12,
+    top_offset: int = 86,
+    center_offset: tuple[int, int] = (0, 0),
+    screen_margin: int = 16,
+) -> None:
+    """Position a non-modal floating dialog once relative to anchor, then show and raise it."""
+
+    if not getattr(dialog, "_positioned_once", False) and anchor is not None:
+        screen = anchor.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else None
+        if target_width is not None:
+            w = max(target_width, dialog.minimumWidth())
+            if max_height_ratio is not None:
+                max_h = (
+                    int(avail.height() * max_height_ratio)
+                    if avail is not None
+                    else fallback_max_height
+                )
+            else:
+                max_h = fallback_max_height
+            desired_h = (
+                target_height if target_height is not None else dialog.sizeHint().height()
+            )
+            floor_h = min_height if min_height is not None else dialog.minimumHeight()
+            h = max(floor_h, min(desired_h, max_h))
+            dialog.resize(w, h)
+        else:
+            w = dialog.width()
+            h = dialog.height()
+        frame = anchor.frameGeometry()
+        if placement == "right":
+            x = frame.right() - w - right_margin
+            y = frame.top() + top_offset
+        else:
+            dx, dy = center_offset
+            x = frame.center().x() - w // 2 + dx
+            y = frame.center().y() - h // 2 + dy
+        if avail is not None:
+            x = max(avail.left() + screen_margin, min(x, avail.right() - w - screen_margin))
+            y = max(avail.top() + screen_margin, min(y, avail.bottom() - h - screen_margin))
+        dialog.move(QPoint(x, y))
+        setattr(dialog, "_positioned_once", True)
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()

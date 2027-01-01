@@ -55,6 +55,7 @@ from .widgets import (
     SectionCard,
     color_dot_pixmap,
     configure_floating_dialog,
+    present_floating_dialog,
 )
 
 
@@ -415,24 +416,17 @@ class DataPointsDialog(QDialog):
     def present_near(self, anchor: QWidget | None) -> None:
         """Show aligned over the right sidebar so the left chart canvas stays visible."""
 
-        if not self._positioned_once and anchor is not None:
-            screen = anchor.screen() or QApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else None
-            target_w = max(470, self.minimumWidth())
-            max_h = int(avail.height() * 0.84) if avail is not None else 660
-            target_h = max(self.minimumHeight(), min(660, max_h))
-            self.resize(target_w, target_h)
-            frame = anchor.frameGeometry()
-            x = frame.right() - target_w - 12
-            y = frame.top() + 86
-            if avail is not None:
-                x = max(avail.left() + 16, min(x, avail.right() - target_w - 16))
-                y = max(avail.top() + 16, min(y, avail.bottom() - target_h - 16))
-            self.move(QPoint(x, y))
-            self._positioned_once = True
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        present_floating_dialog(
+            self,
+            anchor,
+            placement="right",
+            target_width=470,
+            target_height=660,
+            max_height_ratio=0.84,
+            fallback_max_height=660,
+            right_margin=12,
+            top_offset=86,
+        )
 
     def populate(
         self,

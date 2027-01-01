@@ -37,7 +37,7 @@ from .app_state import (
 from .excel_chart_mapper import ExcelChartMapper
 from .models import ChartModel
 from .mpl_canvas import ChartCanvas
-from .widgets import SegmentedControl, configure_floating_dialog
+from .widgets import SegmentedControl, configure_floating_dialog, present_floating_dialog
 
 
 LIVE_STATE_KEY = "__live__"
@@ -410,22 +410,7 @@ class StatePreviewDialog(QDialog):
         self._refresh_pixmap()
 
     def present_near(self, anchor: QWidget | None) -> None:
-        if not self._positioned_once and anchor is not None:
-            screen = anchor.screen() or QApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else None
-            w = self.width()
-            h = self.height()
-            frame = anchor.frameGeometry()
-            x = frame.center().x() - w // 2 + 24
-            y = frame.center().y() - h // 2 + 24
-            if avail is not None:
-                x = max(avail.left() + 16, min(x, avail.right() - w - 16))
-                y = max(avail.top() + 16, min(y, avail.bottom() - h - 16))
-            self.move(QPoint(x, y))
-            self._positioned_once = True
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        present_floating_dialog(self, anchor, placement="center", center_offset=(24, 24))
 
     def _refresh_pixmap(self) -> None:
         if self._entry is None:
@@ -1272,22 +1257,7 @@ class StateGalleryDialog(QDialog):
             self.state_delete_requested.emit(key)
 
     def present_near(self, anchor: QWidget | None) -> None:
-        if not self._positioned_once and anchor is not None:
-            screen = anchor.screen() or QApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else None
-            w = self.width()
-            h = self.height()
-            frame = anchor.frameGeometry()
-            x = frame.center().x() - w // 2
-            y = frame.center().y() - h // 2
-            if avail is not None:
-                x = max(avail.left() + 16, min(x, avail.right() - w - 16))
-                y = max(avail.top() + 16, min(y, avail.bottom() - h - 16))
-            self.move(QPoint(x, y))
-            self._positioned_once = True
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        present_floating_dialog(self, anchor, placement="center")
         if self._render_queue:
             self._schedule_next_render()
 
