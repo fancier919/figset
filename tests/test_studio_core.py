@@ -1452,6 +1452,88 @@ def create_plugin():
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_ui_font_stack_prefers_biz_udgothic_not_yu_gothic(self) -> None:
+        from figset.mpl_axis_layout import _PREFERRED_FONT_FAMILIES, UI_FONT_FAMILIES
+
+        self.assertNotIn("Yu Gothic", _PREFERRED_FONT_FAMILIES)
+        self.assertNotEqual(UI_FONT_FAMILIES[0], "Yu Gothic")
+        self.assertEqual(_PREFERRED_FONT_FAMILIES[0], "BIZ UDGothic")
+        if "BIZ UDGothic" in UI_FONT_FAMILIES:
+            self.assertEqual(UI_FONT_FAMILIES[0], "BIZ UDGothic")
+
+    def test_favorite_fonts_settings_dialog_and_live_combo_update(self) -> None:
+        from figset.widgets import (
+            get_favorite_fonts,
+            installed_font_families,
+            set_favorite_fonts,
+        )
+
+        app = ensure_qapp()
+        installed = installed_font_families()
+        self.assertGreater(len(installed), 0)
+        sample_extra = installed[-1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            w1 = FigSetStudioWindow(config_path=cfg_path)
+            try:
+                w1.open_settings_dialog()
+                sdlg = w1.settings_dialog
+                sdlg.category_list.setCurrentRow(1)
+                app.processEvents()
+
+                # FontFamilyComboBox contains all installed PC fonts
+                style_combo = w1.style_panel.font_combo
+                self.assertGreaterEqual(style_combo.count(), len(installed))
+
+                # Add a custom favorite font and verify live update + persistence
+                sdlg.font_add_combo.setCurrentText(sample_extra)
+                sdlg.font_add_btn.click()
+                app.processEvents()
+                self.assertIn(sample_extra, sdlg.current_favorite_fonts())
+                self.assertIn(sample_extra, get_favorite_fonts())
+                self.assertEqual(style_combo.itemText(style_combo.findData(sample_extra)), f"★ {sample_extra}")
+
+                # Move it up to top
+                sdlg.favorite_fonts_list.setCurrentRow(len(sdlg.current_favorite_fonts()) - 1)
+                sdlg.font_up_btn.click()
+                app.processEvents()
+                self.assertEqual(sdlg.current_favorite_fonts()[-2], sample_extra)
+
+                # Remove it
+                sdlg.font_remove_btn.click()
+                app.processEvents()
+                self.assertNotIn(sample_extra, sdlg.current_favorite_fonts())
+
+                # Re-add and verify persisted across new window instance
+                sdlg.font_add_combo.setCurrentText(sample_extra)
+                sdlg.font_add_btn.click()
+                app.processEvents()
+                w1.close()
+                w1.deleteLater()
+                app.processEvents()
+
+                w2 = FigSetStudioWindow(config_path=cfg_path)
+                try:
+                    self.assertIn(sample_extra, w2.user_config["favorite_fonts"])
+                    self.assertIn(sample_extra, get_favorite_fonts())
+                    # Reset defaults on Font page
+                    w2.open_settings_dialog()
+                    w2.settings_dialog.category_list.setCurrentRow(1)
+                    w2.settings_dialog.reset_defaults_btn.click()
+                    app.processEvents()
+                    self.assertEqual(
+                        w2.user_config["favorite_fonts"],
+                        w2.settings_dialog.current_favorite_fonts(),
+                    )
+                finally:
+                    w2.close()
+                    w2.deleteLater()
+                    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                    app.processEvents()
+            finally:
+                set_favorite_fonts(None)
+
 
 if __name__ == "__main__":
     unittest.main()

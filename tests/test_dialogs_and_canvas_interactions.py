@@ -1481,6 +1481,80 @@ class TestDialogsAndCanvasInteractions(unittest.TestCase):
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_math_editor_dialog_snippets_preview_and_safe_chart_rendering(self) -> None:
+        from figset.math_editor_dialog import MathEditorDialog, insert_math_snippet
+        from figset.models import AnnotationData
+
+        app = ensure_qapp()
+
+        # Pure snippet insertion rules
+        txt, pos = insert_math_snippet("電圧 ", 3, 3, r"\frac{}{}")
+        self.assertEqual(txt, r"電圧 $\frac{}{}$")
+        self.assertEqual(txt[pos - 1 : pos + 1], "{}")
+
+        txt2, _pos2 = insert_math_snippet("x", 0, 1, "^{}", wrap_selection=True)
+        self.assertEqual(txt2, "$^{x}$")
+
+        txt3, _pos3 = insert_math_snippet(r"$\alpha$", 7, 7, r"\beta")
+        self.assertEqual(txt3, r"$\alpha\beta$")
+
+        # Live preview widget (valid & invalid syntax)
+        dlg = MathEditorDialog(r"電圧 $V_{\mathrm{rms}}$ ($\mathrm{mV}$)", math_fontset="cm")
+        try:
+            dlg.resize(620, 490)
+            dlg.render_preview()
+            app.processEvents()
+            self.assertFalse(dlg.preview_label.pixmap().isNull())
+            self.assertIn("OK", dlg.error_label.text())
+
+            # Invalid mathtext displays error cleanly without crashing
+            dlg.text_edit.setPlainText(r"broken $V_{")
+            dlg.render_preview()
+            app.processEvents()
+            self.assertTrue(dlg.preview_label.pixmap().isNull())
+            self.assertIn("構文エラー", dlg.error_label.text())
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+        # End-to-end rendering with math_fontset='cm', annotation font_family, and broken math
+        sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                doc.chart.math_fontset = "cm"
+                doc.chart.title = r"出力 $P_{\mathrm{out}}$ vs 入力 $V_{"
+                doc.chart.x_axis.label = r"時間 $t$ ($\mathrm{s}$)"
+                doc.chart.annotations.append(
+                    AnnotationData(
+                        key="ann_math",
+                        kind="text",
+                        text=r"$E_a = 1.2\,\mathrm{eV}$",
+                        text_x=0.5,
+                        text_y=0.5,
+                        coord_system="axes",
+                        font_family="DejaVu Sans",
+                    )
+                )
+                window._refresh_all_ui()
+                window._flush_pending_redraw()
+                window.canvas.draw()
+
+                self.assertEqual(window.canvas.axes.get_xlabel(), r"時間 $t$ ($\mathrm{s}$)")
+                svg_text = window.canvas.export_svg_text(
+                    doc.chart.sizes.chart_width_px,
+                    doc.chart.sizes.chart_height_px,
+                )
+                self.assertIn("<svg", svg_text)
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

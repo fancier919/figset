@@ -26,8 +26,10 @@ from PySide6.QtWidgets import (
 )
 
 from .models import AnnotationData, AnnotationKind, ChartModel
+from .math_editor_dialog import open_math_editor
 from .widgets import (
     ColorSwatchButton,
+    FontFamilyComboBox,
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
     NoWheelSpinBox,
@@ -35,6 +37,7 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     configure_floating_dialog,
+    create_fx_button,
     present_floating_dialog,
 )
 
@@ -196,7 +199,9 @@ class AnnotationsDialog(QDialog):
 
         self.text_vis_check = QCheckBox("テキスト表示")
         self.text_vis_check.toggled.connect(self._on_text_props_changed)
-        self.basic_card.add_row("", self.text_vis_check, label_width=56)
+        self.text_fx_btn = create_fx_button("注釈テキストの数式・記号を編集")
+        self.text_fx_btn.clicked.connect(self._on_text_fx_clicked)
+        self.basic_card.add_row("", self.text_vis_check, self.text_fx_btn, label_width=56)
 
         self.text_edit = QPlainTextEdit()
         self.text_edit.setFixedHeight(50)
@@ -222,6 +227,11 @@ class AnnotationsDialog(QDialog):
             self.font_bold_check,
             label_width=56,
         )
+        self.font_family_combo = FontFamilyComboBox(default_label="グラフ全体に従う")
+        self.font_family_combo.font_family_changed.connect(
+            lambda _f: self._on_text_props_changed()
+        )
+        self.basic_card.add_row("フォント", self.font_family_combo, label_width=56)
         body_layout.addWidget(self.basic_card)
 
         # Card 2: Position & Size
@@ -514,6 +524,7 @@ class AnnotationsDialog(QDialog):
         self.text_color_btn.set_color(ann.text_color)
         self.font_size_spin.setValue(float(ann.font_size))
         self.font_bold_check.setChecked(bool(ann.font_bold))
+        self.font_family_combo.set_selected_font_family(ann.font_family)
 
         self.text_x_spin.setValue(float(ann.text_x))
         self.text_y_spin.setValue(float(ann.text_y))
@@ -791,6 +802,7 @@ class AnnotationsDialog(QDialog):
             width=ann.width,
             height=ann.height,
             font_bold=ann.font_bold,
+            font_family=ann.font_family,
             line_style=ann.line_style,
             line_width=ann.line_width,
         )
@@ -910,7 +922,22 @@ class AnnotationsDialog(QDialog):
         ann.text_color = self.text_color_btn.color()
         ann.font_size = float(self.font_size_spin.value())
         ann.font_bold = self.font_bold_check.isChecked()
+        ann.font_family = self.font_family_combo.selected_font_family()
         self.chart_edited.emit("注釈の文字体裁を変更")
+
+    def _on_text_fx_clicked(self) -> None:
+        ann = self._selected_annotation()
+        if self._chart is None or ann is None:
+            return
+        result = open_math_editor(
+            self,
+            self.text_edit.toPlainText(),
+            font_family=ann.font_family or self._chart.font_family,
+            math_fontset=self._chart.math_fontset,
+            title="注釈テキストの数式・記号",
+        )
+        if result is not None:
+            self.text_edit.setPlainText(result)
 
     def _on_geometry_changed(self) -> None:
         if self._syncing:

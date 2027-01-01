@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 from matplotlib.colors import to_hex
 from matplotlib.lines import Line2D
+from matplotlib.mathtext import MathTextParser
 
 from .models import AxisSettings, SeriesData
 
@@ -17,6 +18,38 @@ AXIS_LABEL_PAD_MIN = -20.0
 AXIS_LABEL_PAD_MAX = 80.0
 TICK_LABEL_PAD_MIN = -20.0
 TICK_LABEL_PAD_MAX = 60.0
+
+_MATH_PARSER: MathTextParser | None = None
+_UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
+
+
+def validate_mathtext(text: str) -> str | None:
+    """Return an error message if text contains invalid matplotlib mathtext, else None."""
+
+    if not text or "$" not in text:
+        return None
+    global _MATH_PARSER
+    if _MATH_PARSER is None:
+        _MATH_PARSER = MathTextParser("agg")
+    for line in text.splitlines():
+        if not line or "$" not in line:
+            continue
+        try:
+            _MATH_PARSER.parse(line)
+        except Exception as exc:
+            msg = str(exc).strip().splitlines()
+            return msg[-1] if msg else "数式構文エラー"
+    return None
+
+
+def safe_mpl_text(text: str) -> str:
+    """Return text unchanged when valid, or escape unescaped '$' on malformed mathtext."""
+
+    if not text or "$" not in text:
+        return text
+    if validate_mathtext(text) is None:
+        return text
+    return _UNESCAPED_DOLLAR_RE.sub(r"\$", text)
 
 
 def resolve_tick_label_override(

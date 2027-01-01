@@ -233,6 +233,7 @@ def chart_to_app_state(
         "Chart": {
             **extra_fields,
             "font_family": chart.font_family,
+            "math_fontset": chart.math_fontset,
             "title": chart.title,
             "title_visible": chart.title_visible,
             "title_position_mode": chart.title_position_mode,
@@ -430,8 +431,15 @@ def chart_from_app_state(payload: dict[str, Any]) -> ChartModel:
     bar_inner_gap = max(0.0, min(0.8, float(chart_data.get("bar_inner_gap", 0.0))))
     bar_group_gap = max(0.0, min(1.5, float(chart_data.get("bar_group_gap", 0.35))))
 
+    raw_math_fontset = str(chart_data.get("math_fontset") or "auto")
+    math_fontset = (
+        raw_math_fontset
+        if raw_math_fontset in {"auto", "stix", "stixsans", "cm", "dejavusans"}
+        else "auto"
+    )
     return ChartModel(
         font_family=str(chart_data.get("font_family") or ""),
+        math_fontset=math_fontset,  # type: ignore[arg-type]
         title=str(chart_data.get("title") or ""),
         title_visible=bool(chart_data.get("title_visible", True)),
         title_position_mode=str(  # type: ignore[arg-type]

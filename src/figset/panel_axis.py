@@ -29,6 +29,7 @@ from matplotlib.dates import num2date
 from .date_view import date_coordinate
 from .models import AxisSettings, ChartModel
 from .mpl_formatting import axis_exponent_tag, parse_axis_exponent_tag
+from .math_editor_dialog import open_math_editor
 from .widgets import (
     ColorSwatchButton,
     NoWheelComboBox,
@@ -39,6 +40,7 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     configure_floating_dialog,
+    create_fx_button,
     present_floating_dialog,
 )
 
@@ -363,6 +365,8 @@ class AxisPanel(QWidget):
         style_card = SectionCard("タイトル・目盛・グリッド")
         self.axis_label_edit = QLineEdit()
         self.axis_label_edit.setPlaceholderText("軸タイトル")
+        self.axis_label_fx_btn = create_fx_button("軸タイトルの数式・記号を編集")
+        self.axis_label_fx_btn.clicked.connect(self._on_axis_label_fx_clicked)
         self.axis_label_size_spin = NoWheelDoubleSpinBox()
         self.axis_label_size_spin.setRange(6.0, 32.0)
         self.axis_label_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0, category="font_pt")
@@ -373,6 +377,7 @@ class AxisPanel(QWidget):
         style_card.add_row(
             "軸タイトル",
             self.axis_label_edit,
+            self.axis_label_fx_btn,
             self.axis_label_size_spin,
             label_width=68,
         )
@@ -815,6 +820,20 @@ class AxisPanel(QWidget):
         axis.axis_label_size = float(self.axis_label_size_spin.value())
         axis.tick_label_size = float(self.tick_size_spin.value())
         self.chart_edited.emit("軸タイトル・文字サイズを変更")
+
+    def _on_axis_label_fx_clicked(self) -> None:
+        if self._chart is None:
+            return
+        result = open_math_editor(
+            self,
+            self.axis_label_edit.text(),
+            font_family=self._chart.font_family,
+            math_fontset=self._chart.math_fontset,
+            title="軸タイトルの数式・記号",
+        )
+        if result is not None:
+            self.axis_label_edit.setText(result)
+            self._on_title_style_changed()
 
     def _on_tick_dir_changed(self, direction: str) -> None:
         if self._syncing:

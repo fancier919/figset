@@ -33,6 +33,7 @@ LegendTableCellMode = Literal["line_marker", "line", "marker", "none"]
 CoordinateTarget = Literal["chart", "plot"]
 AnnotationKind = Literal["text", "callout", "hline", "vline", "rect", "ellipse"]
 AnnotationCoordSystem = Literal["data", "axes"]
+MathFontSet = Literal["auto", "stix", "stixsans", "cm", "dejavusans"]
 MplPostCommandErrorPolicy = Literal["continue", "stop"]
 ErrorBarMode = Literal["fixed", "percent", "delta", "bounds"]
 ErrorBarInclude = Literal["both", "plus", "minus"]
@@ -120,6 +121,7 @@ class AnnotationData:
     width: float = 0.2
     height: float = 0.2
     font_bold: bool = False
+    font_family: str = ""
     line_style: AxisLineStyle = "solid"
     line_width: float = 1.2
 
@@ -601,6 +603,7 @@ class ChartModel:
     """Normalized chart data used by the GUI and matplotlib canvas."""
 
     font_family: str = ""
+    math_fontset: MathFontSet = "auto"
     title: str = ""
     title_visible: bool = True
     title_position_mode: ChartTitlePositionMode = "auto"

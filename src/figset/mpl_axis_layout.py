@@ -31,6 +31,7 @@ from .mpl_formatting import (
     nice_limits,
     numeric_values,
     resolve_tick_label_override,
+    safe_mpl_text,
     tick_direction,
     tick_interval,
 )
@@ -38,8 +39,12 @@ from .plot_geometry import resolved_plot_rect_px
 
 
 _PREFERRED_FONT_FAMILIES: tuple[str, ...] = (
-    "Inter",
     "BIZ UDGothic",
+    "BIZ UDPGothic",
+    "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN",
+    "Meiryo UI",
+    "Meiryo",
     "Segoe UI Variable",
     "Segoe UI",
     "Arial",
@@ -346,8 +351,13 @@ class _AxisLayoutMixin:
             token in lowered
             for token in ("times", "serif", "mincho", "明朝", "georgia", "cambria", "century")
         )
-        mpl.rcParams["mathtext.default"] = "regular"
-        mpl.rcParams["mathtext.fontset"] = "stix" if is_serif else "stixsans"
+        mode = getattr(chart, "math_fontset", "auto") if chart is not None else "auto"
+        if mode in ("stix", "stixsans", "cm", "dejavusans"):
+            resolved_math = mode
+        else:
+            resolved_math = "stix" if is_serif else "stixsans"
+        mpl.rcParams["mathtext.default"] = "it"
+        mpl.rcParams["mathtext.fontset"] = resolved_math
 
     def _apply_axis_unit_tag(
         self,
@@ -492,7 +502,7 @@ class _AxisLayoutMixin:
         """Draw the chart title as a ChartArea-level text artist."""
 
         self._chart_title_artist = None
-        title = chart.title.strip()
+        title = safe_mpl_text(chart.title.strip())
         if not chart.title_visible:
             return
         if not title:

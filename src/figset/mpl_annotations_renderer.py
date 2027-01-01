@@ -23,6 +23,7 @@ from .models import (
     ExternalSvgShape,
     SeriesData,
 )
+from .mpl_axis_layout import UI_FONT_FAMILIES
 from .mpl_formatting import (
     axis_dimension,
     axis_spine_side,
@@ -33,6 +34,7 @@ from .mpl_formatting import (
     data_label_offset,
     data_label_text,
     is_nonfinite_point,
+    safe_mpl_text,
     line_style,
     series_zorder,
 )
@@ -88,8 +90,12 @@ class _AnnotationRendererMixin:
             return
         kind = annotation.kind or "callout"
         trans = self._annotation_transform(annotation.coord_system)
-        text = annotation.text if annotation.text_visible else ""
+        text = safe_mpl_text(annotation.text) if annotation.text_visible else ""
         weight = "bold" if annotation.font_bold else "normal"
+        ann_font = (annotation.font_family or "").strip()
+        font_kw: dict[str, Any] = (
+            {"fontfamily": [ann_font, *UI_FONT_FAMILIES]} if ann_font else {}
+        )
         ls = line_style(annotation.line_style)
         edge_alpha = clamp_fraction(annotation.box_edge_alpha)
         face_alpha = clamp_fraction(annotation.box_face_alpha)
@@ -126,6 +132,7 @@ class _AnnotationRendererMixin:
                 bbox=bbox,
                 zorder=80,
                 clip_on=False,
+                **font_kw,
             )
             artist.set_picker(True)
             self._register_artist(
@@ -173,6 +180,7 @@ class _AnnotationRendererMixin:
                     fontweight=weight,
                     zorder=80,
                     clip_on=False,
+                    **font_kw,
                 )
                 lbl.set_picker(True)
                 self._register_artist(
@@ -220,6 +228,7 @@ class _AnnotationRendererMixin:
                     fontweight=weight,
                     zorder=80,
                     clip_on=False,
+                    **font_kw,
                 )
                 lbl.set_picker(True)
                 self._register_artist(
@@ -282,6 +291,7 @@ class _AnnotationRendererMixin:
                     fontweight=weight,
                     zorder=80,
                     clip_on=False,
+                    **font_kw,
                 )
                 lbl.set_picker(True)
                 self._register_artist(
@@ -329,6 +339,7 @@ class _AnnotationRendererMixin:
                 bbox=bbox,
                 zorder=80,
                 clip_on=False,
+                **font_kw,
             )
             label.set_picker(True)
             self._register_artist(
@@ -444,7 +455,7 @@ class _AnnotationRendererMixin:
             series.callout_label_position
         )
         label = axes.annotate(
-            series.name,
+            safe_mpl_text(series.name),
             (x_value, y_value),
             xytext=(offset_x, offset_y),
             textcoords="offset points",

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .math_editor_dialog import open_math_editor
 from .models import ChartModel
 from .plot_geometry import resolved_plot_rect_px
 from .series_types import effective_render_kind
@@ -32,6 +33,7 @@ from .style_recipes import (
 )
 from .widgets import (
     ColorSwatchButton,
+    FontFamilyComboBox,
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
     NoWheelSpinBox,
@@ -39,6 +41,8 @@ from .widgets import (
     SectionCard,
     SegmentedControl,
     configure_floating_dialog,
+    create_fx_button,
+    get_favorite_fonts,
     present_floating_dialog,
     form_row,
 )
@@ -71,7 +75,9 @@ def available_preferred_fonts() -> list[str]:
     """Return preferred fonts that are installed on the machine."""
 
     installed = set(font_manager.get_font_names())
-    found = [f for f in _CANDIDATE_FONTS if f in installed]
+    found = [f for f in get_favorite_fonts() if f in installed]
+    if not found:
+        found = [f for f in _CANDIDATE_FONTS if f in installed]
     if not found:
         found = sorted(installed)[:20]
     return found
@@ -100,12 +106,21 @@ class StyleFramePanel(QWidget):
 
         # 1. Global Typography Card
         font_card = SectionCard("フォント一括設定")
-        self.font_combo = NoWheelComboBox()
-        self.font_combo.addItem("既定 (自動)", "")
-        for family in available_preferred_fonts():
-            self.font_combo.addItem(family, family)
-        self.font_combo.currentIndexChanged.connect(self._on_font_changed)
+        self.font_combo = FontFamilyComboBox(default_label="既定 (自動)")
+        self.font_combo.font_family_changed.connect(self._on_font_changed)
         font_card.add_row("フォント", self.font_combo, label_width=76)
+
+        self.math_font_combo = NoWheelComboBox()
+        for label, key in (
+            ("自動 (本文連動)", "auto"),
+            ("STIX Serif (論文調)", "stix"),
+            ("STIX Sans (ゴシック調)", "stixsans"),
+            ("Computer Modern (LaTeX調)", "cm"),
+            ("DejaVu Sans", "dejavusans"),
+        ):
+            self.math_font_combo.addItem(label, key)
+        self.math_font_combo.currentIndexChanged.connect(self._on_math_font_changed)
+        font_card.add_row("数式フォント", self.math_font_combo, label_width=76)
 
         sizes_grid_wrap = QWidget()
         sizes_grid = QGridLayout(sizes_grid_wrap)
@@ -256,9 +271,17 @@ class StyleFramePanel(QWidget):
         self.title_visible_check = QCheckBox("表示")
         self.title_edit = QLineEdit()
         self.title_edit.setPlaceholderText("グラフタイトル")
+        self.title_fx_btn = create_fx_button("グラフタイトルの数式・記号を編集")
+        self.title_fx_btn.clicked.connect(self._on_title_fx_clicked)
         self.title_visible_check.toggled.connect(self._on_title_changed)
         self.title_edit.editingFinished.connect(self._on_title_changed)
-        basic_card.add_row("タイトル", self.title_visible_check, self.title_edit, label_width=76)
+        basic_card.add_row(
+            "タイトル",
+            self.title_visible_check,
+            self.title_edit,
+            self.title_fx_btn,
+            label_width=76,
+        )
 
         self.chart_type_seg = SegmentedControl(
             [
@@ -419,11 +442,9 @@ class StyleFramePanel(QWidget):
             return
         self._syncing = True
         try:
-            idx = self.font_combo.findData(chart.font_family)
-            if idx < 0 and chart.font_family:
-                self.font_combo.addItem(chart.font_family, chart.font_family)
-                idx = self.font_combo.findData(chart.font_family)
-            self.font_combo.setCurrentIndex(max(idx, 0))
+            self.font_combo.set_selected_font_family(chart.font_family)
+            midx = self.math_font_combo.findData(chart.math_fontset)
+            self.math_font_combo.setCurrentIndex(max(midx, 0))
 
             self.axis_label_size_spin.setValue(float(chart.y_axis.axis_label_size))
             self.tick_label_size_spin.setValue(float(chart.y_axis.tick_label_size))
@@ -472,12 +493,33 @@ class StyleFramePanel(QWidget):
         self.recipe_apply_btn.setEnabled(self._chart is not None and recipe is not None)
         self.recipe_save_btn.setEnabled(self._chart is not None)
 
-    def _on_font_changed(self) -> None:
+    def _on_font_changed(self, family: str = "") -> None:
         if self._syncing or self._chart is None:
             return
-        family = str(self.font_combo.currentData() or "")
-        apply_global_font_settings(self._chart, font_family=family)
+        selected = family if isinstance(family, str) else self.font_combo.selected_font_family()
+        apply_global_font_settings(self._chart, font_family=selected)
         self.chart_edited.emit("フォントを変更")
+
+    def _on_math_font_changed(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        mode = str(self.math_font_combo.currentData() or "auto")
+        apply_global_font_settings(self._chart, math_fontset=mode)
+        self.chart_edited.emit("数式フォントを変更")
+
+    def _on_title_fx_clicked(self) -> None:
+        if self._chart is None:
+            return
+        result = open_math_editor(
+            self,
+            self.title_edit.text(),
+            font_family=self._chart.font_family,
+            math_fontset=self._chart.math_fontset,
+            title="グラフタイトルの数式・記号",
+        )
+        if result is not None:
+            self.title_edit.setText(result)
+            self._on_title_changed()
 
     def _on_global_size_changed(self, kind: str, value: float) -> None:
         if self._syncing or self._chart is None:

@@ -54,7 +54,7 @@ from .style_recipes import (
     fit_chart_area_to_plot,
     save_user_config,
 )
-from .widgets import set_spinbox_settings
+from .widgets import set_favorite_fonts, set_spinbox_settings
 
 
 UNDO_LIMIT = 50
@@ -404,7 +404,15 @@ class _StudioDocumentOpsMixin:
 
     def open_settings_dialog(self) -> None:
         self.settings_dialog.populate(self.user_config["spinbox_settings"])
+        self.settings_dialog.populate_favorite_fonts(
+            self.user_config.get("favorite_fonts", [])
+        )
         self.settings_dialog.present_near(self)
+
+    def _on_favorite_fonts_changed(self, fonts: list[str]) -> None:
+        applied = set_favorite_fonts(fonts)
+        self.user_config["favorite_fonts"] = applied
+        save_user_config(self.user_config, self._config_path)
 
     def _on_spinbox_settings_changed(self, settings: dict[str, Any]) -> None:
         applied = set_spinbox_settings(settings)

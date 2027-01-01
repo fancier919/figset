@@ -10,7 +10,12 @@ from typing import Any
 
 from .models import AxisSettings, ChartModel
 from .plot_geometry import resolved_plot_rect_px
-from .widgets import default_spinbox_settings, normalize_spinbox_settings
+from .widgets import (
+    default_favorite_fonts,
+    default_spinbox_settings,
+    normalize_favorite_fonts,
+    normalize_spinbox_settings,
+)
 
 
 DEFAULT_CONFIG_PATH = Path.home() / ".figset" / "config.json"
@@ -283,6 +288,7 @@ def apply_global_font_settings(
     chart: ChartModel,
     *,
     font_family: str | None = None,
+    math_fontset: str | None = None,
     axis_label_size: float | None = None,
     tick_label_size: float | None = None,
     legend_text_size: float | None = None,
@@ -291,6 +297,8 @@ def apply_global_font_settings(
 
     if font_family is not None:
         chart.font_family = font_family.strip()
+    if math_fontset is not None and math_fontset in {"auto", "stix", "stixsans", "cm", "dejavusans"}:
+        chart.math_fontset = math_fontset  # type: ignore[assignment]
     for axis in _iter_axes(chart):
         if axis_label_size is not None:
             axis.axis_label_size = max(1.0, float(axis_label_size))
@@ -370,6 +378,7 @@ def capture_recipe_from_chart(
         "name": name.strip() or "マイ体裁",
         "builtin": False,
         "font_family": chart.font_family,
+        "math_fontset": chart.math_fontset,
         "axis_label_size": float(ref_axis.axis_label_size),
         "tick_label_size": float(ref_axis.tick_label_size),
         "legend_text_size": float(chart.legend_text_size),
@@ -436,6 +445,7 @@ def apply_recipe_to_chart(
     apply_global_font_settings(
         chart,
         font_family=str(recipe.get("font_family") or ""),
+        math_fontset=str(recipe["math_fontset"]) if "math_fontset" in recipe else None,
         axis_label_size=float(recipe.get("axis_label_size", 10.0)),
         tick_label_size=float(recipe.get("tick_label_size", 9.0)),
         legend_text_size=float(recipe.get("legend_text_size", 9.0)),
@@ -716,6 +726,7 @@ def load_user_config(path: Path | None = None) -> dict[str, Any]:
         "plugin_configs": {},
         "spinbox_step_mode": "fine",
         "spinbox_settings": default_spinbox_settings(),
+        "favorite_fonts": default_favorite_fonts(),
     }
     if not target.exists():
         return default
@@ -742,6 +753,7 @@ def load_user_config(path: Path | None = None) -> dict[str, Any]:
     default["spinbox_step_mode"] = (
         "normal" if spin_settings["click_modifiers"]["none"] == "normal" else "fine"
     )
+    default["favorite_fonts"] = normalize_favorite_fonts(raw.get("favorite_fonts"))
     plugin_cfgs = raw.get("plugin_configs")
     if isinstance(plugin_cfgs, dict):
         default["plugin_configs"] = {

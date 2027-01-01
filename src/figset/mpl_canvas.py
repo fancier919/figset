@@ -51,6 +51,7 @@ from .mpl_formatting import (
     axis_dimension,
     display_unit_factor,
     line_style,
+    safe_mpl_text,
     sample_style_from_handle,
 )
 from .mpl_post_commands import (
@@ -399,17 +400,17 @@ class ChartCanvas(
 
     def _configure_chart_axes(self, chart: ChartModel) -> None:
         self.axes.set_title("")
-        self.axes.set_xlabel(chart.x_axis.label)
-        self.axes.set_ylabel(chart.y_axis.label)
+        self.axes.set_xlabel(safe_mpl_text(chart.x_axis.label))
+        self.axes.set_ylabel(safe_mpl_text(chart.y_axis.label))
         self._apply_chart_axis("x_primary", chart.x_axis)
         self._apply_chart_axis("y_primary", chart.y_axis)
         if chart.x_secondary_axis is not None:
             axes = self.axis_axes["x_secondary"]
-            axes.set_xlabel(chart.x_secondary_axis.label)
+            axes.set_xlabel(safe_mpl_text(chart.x_secondary_axis.label))
             self._apply_chart_axis("x_secondary", chart.x_secondary_axis)
         if chart.y_secondary_axis is not None:
             axes = self.axis_axes["y_secondary"]
-            axes.set_ylabel(chart.y_secondary_axis.label)
+            axes.set_ylabel(safe_mpl_text(chart.y_secondary_axis.label))
             self._apply_chart_axis("y_secondary", chart.y_secondary_axis)
 
     def _draw_all_series(
@@ -518,7 +519,7 @@ class ChartCanvas(
         show_legend = chart.legend_visible if legend_visible is None else legend_visible
         ordered_entries = self._ordered_legend_entries(chart, legend_entries)
         handles = [handle for _series, handle, _label in ordered_entries]
-        labels = [label for _series, _handle, label in ordered_entries]
+        labels = [safe_mpl_text(label) for _series, _handle, label in ordered_entries]
         if not show_legend or not handles:
             return None
         legend_kwargs: dict[str, Any] = {}

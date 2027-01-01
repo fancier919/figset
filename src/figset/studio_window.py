@@ -88,6 +88,7 @@ from .widgets import (
     NoWheelComboBox,
     SegmentedControl,
     ToastBanner,
+    set_favorite_fonts,
     set_spinbox_settings,
 )
 from .studio_document_ops import UNDO_LIMIT, ChartDocument, _StudioDocumentOpsMixin
@@ -132,6 +133,7 @@ class FigSetStudioWindow(
         self._config_path = config_path
         self.user_config = load_user_config(self._config_path)
         set_spinbox_settings(self.user_config["spinbox_settings"])
+        set_favorite_fonts(self.user_config.get("favorite_fonts"))
         self._locked_plot_area: dict[str, Any] | None = deepcopy(
             self.user_config.get("locked_plot_area")
         )
@@ -635,6 +637,9 @@ class FigSetStudioWindow(
         )
         self.settings_dialog.spinbox_settings_changed.connect(
             self._on_spinbox_settings_changed
+        )
+        self.settings_dialog.favorite_fonts_changed.connect(
+            self._on_favorite_fonts_changed
         )
         self.mpl_commands_dialog.dialog_visibility_changed.connect(
             self._on_mpl_commands_visibility_changed

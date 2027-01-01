@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -972,3 +973,248 @@ def present_floating_dialog(
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
+
+
+DEFAULT_FAVORITE_FONTS: tuple[str, ...] = (
+    "BIZ UDGothic",
+    "Arial",
+    "Times New Roman",
+    "Meiryo",
+    "Calibri",
+    "Segoe UI",
+    "Hiragino Sans",
+    "DejaVu Sans",
+)
+
+_INSTALLED_FONTS_CACHE: list[str] | None = None
+_FAVORITE_FONTS: list[str] | None = None
+
+
+def installed_font_families() -> list[str]:
+    """Return all deduplicated font family names installed on this machine, sorted."""
+
+    global _INSTALLED_FONTS_CACHE
+    if _INSTALLED_FONTS_CACHE is None:
+        from matplotlib import font_manager
+
+        unique: dict[str, str] = {}
+        for name in font_manager.get_font_names():
+            clean = str(name).strip()
+            if clean and clean.lower() not in unique:
+                unique[clean.lower()] = clean
+        _INSTALLED_FONTS_CACHE = sorted(unique.values(), key=lambda s: s.lower())
+    return list(_INSTALLED_FONTS_CACHE)
+
+
+def default_favorite_fonts() -> list[str]:
+    """Return default favorite font families available on this machine."""
+
+    installed = installed_font_families()
+    installed_set = set(installed)
+    found = [f for f in DEFAULT_FAVORITE_FONTS if f in installed_set]
+    return found if found else installed[:8]
+
+
+def normalize_favorite_fonts(raw: Any) -> list[str]:
+    """Normalize a persisted list of favorite font names."""
+
+    if not isinstance(raw, list):
+        return default_favorite_fonts()
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        clean = str(item).strip()
+        if not clean:
+            continue
+        key = clean.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(clean)
+    return result
+
+
+def get_favorite_fonts() -> list[str]:
+    """Return a copy of the active user-configurable favorite font families."""
+
+    global _FAVORITE_FONTS
+    if _FAVORITE_FONTS is None:
+        _FAVORITE_FONTS = default_favorite_fonts()
+    return list(_FAVORITE_FONTS)
+
+
+def set_favorite_fonts(fonts: list[str] | None) -> list[str]:
+    """Update the active favorite font list and refresh all live FontFamilyComboBoxes."""
+
+    global _FAVORITE_FONTS
+    _FAVORITE_FONTS = normalize_favorite_fonts(fonts)
+    app = QApplication.instance()
+    if app is not None:
+        for widget in app.allWidgets():
+            if isinstance(widget, FontFamilyComboBox):
+                widget.refresh_font_list()
+    return list(_FAVORITE_FONTS)
+
+
+class FontFamilyComboBox(NoWheelComboBox):
+    """Editable, searchable font selector showing user favorites first, then all PC fonts."""
+
+    font_family_changed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        default_label: str = "既定 (自動)",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._default_label = default_label
+        self._syncing = False
+        self._last_valid_family = ""
+        self._installed_by_lower: dict[str, str] = {
+            fam.lower(): fam for fam in installed_font_families()
+        }
+
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.setMinimumContentsLength(10)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        completer = QCompleter(self.model(), self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.setCompleter(completer)
+
+        self.currentIndexChanged.connect(self._on_index_changed)
+        line_edit = self.lineEdit()
+        if line_edit is not None:
+            line_edit.editingFinished.connect(self._on_editing_finished)
+
+        self.refresh_font_list()
+
+    def _is_separator_index(self, index: int) -> bool:
+        return index >= 0 and self.itemData(index, Qt.ItemDataRole.AccessibleDescriptionRole) == "separator"
+
+    def refresh_font_list(self) -> None:
+        """Rebuild dropdown items with favorites pinned on top and all installed fonts below."""
+
+        current_fam = self._last_valid_family
+        self._syncing = True
+        try:
+            self.clear()
+            self.addItem(self._default_label, "")
+
+            installed = installed_font_families()
+            self._installed_by_lower = {fam.lower(): fam for fam in installed}
+            fav_canon: list[str] = []
+            fav_lower: set[str] = set()
+            for fam in get_favorite_fonts():
+                canon = self._installed_by_lower.get(fam.lower())
+                if canon is not None and canon.lower() not in fav_lower:
+                    fav_canon.append(canon)
+                    fav_lower.add(canon.lower())
+
+            for fam in fav_canon:
+                self.addItem(f"★ {fam}", fam)
+
+            remaining = [fam for fam in installed if fam.lower() not in fav_lower]
+            if fav_canon and remaining:
+                self.insertSeparator(self.count())
+            for fam in remaining:
+                self.addItem(fam, fam)
+
+            completer = self.completer()
+            if completer is not None:
+                completer.setModel(self.model())
+        finally:
+            self._syncing = False
+        self.set_selected_font_family(current_fam)
+
+    def _resolve_text_to_family(self, raw_text: str) -> str | None:
+        clean = raw_text.strip()
+        if not clean or clean == self._default_label:
+            return ""
+        if clean.startswith("★ "):
+            clean = clean[2:].strip()
+        if not clean or clean == self._default_label:
+            return ""
+        if clean in {"-", "─"}:
+            return None
+        canon = self._installed_by_lower.get(clean.lower())
+        if canon is not None:
+            return canon
+        if clean.lower() == self._last_valid_family.lower() and self._last_valid_family:
+            return self._last_valid_family
+        return None
+
+    def selected_font_family(self) -> str:
+        """Return the active canonical font family name, or '' for default."""
+
+        idx = self.currentIndex()
+        if idx >= 0 and not self._is_separator_index(idx):
+            data = self.itemData(idx)
+            if isinstance(data, str):
+                item_text = self.itemText(idx)
+                if item_text == self.currentText():
+                    return data
+        resolved = self._resolve_text_to_family(self.currentText())
+        if resolved is not None:
+            return resolved
+        return self._last_valid_family
+
+    def set_selected_font_family(self, family: str) -> None:
+        """Select the specified font family without emitting font_family_changed."""
+
+        target = str(family or "").strip()
+        self._syncing = True
+        try:
+            idx = self.findData(target)
+            if idx < 0 and target:
+                self.addItem(target, target)
+                idx = self.findData(target)
+            if idx < 0:
+                idx = 0
+                target = ""
+            self.setCurrentIndex(idx)
+            self._last_valid_family = target
+        finally:
+            self._syncing = False
+
+    def _on_index_changed(self, index: int) -> None:
+        if self._syncing or index < 0 or self._is_separator_index(index):
+            return
+        data = self.itemData(index)
+        if not isinstance(data, str):
+            return
+        if data == self._last_valid_family:
+            return
+        self._last_valid_family = data
+        self.font_family_changed.emit(data)
+
+    def _on_editing_finished(self) -> None:
+        if self._syncing:
+            return
+        resolved = self._resolve_text_to_family(self.currentText())
+        if resolved is None:
+            self.set_selected_font_family(self._last_valid_family)
+            return
+        if resolved == self._last_valid_family:
+            self.set_selected_font_family(resolved)
+            return
+        self.set_selected_font_family(resolved)
+        self.font_family_changed.emit(resolved)
+
+
+def create_fx_button(tooltip: str = "数式・記号エディタを開く") -> QPushButton:
+    """Create a compact 'fx' button to launch the MathText equation editor."""
+
+    btn = QPushButton("fx")
+    btn.setObjectName("subtleChip")
+    btn.setFixedWidth(28)
+    btn.setToolTip(tooltip)
+    btn.setStyleSheet("font-style: italic; font-weight: 700; padding: 2px 4px;")
+    return btn

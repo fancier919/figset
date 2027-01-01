@@ -8,6 +8,8 @@ from typing import Any
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QCompleter,
     QDialog,
     QDoubleSpinBox,
     QGridLayout,
@@ -28,9 +30,12 @@ from .widgets import (
     NoWheelComboBox,
     SectionCard,
     configure_floating_dialog,
-    present_floating_dialog,
+    default_favorite_fonts,
     default_spinbox_settings,
+    installed_font_families,
+    normalize_favorite_fonts,
     normalize_spinbox_settings,
+    present_floating_dialog,
 )
 
 
@@ -74,6 +79,7 @@ class SettingsDialog(QDialog):
     """Non-modal settings window organized by category sidebar."""
 
     spinbox_settings_changed = Signal(dict)
+    favorite_fonts_changed = Signal(list)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -99,12 +105,14 @@ class SettingsDialog(QDialog):
         self.category_list = QListWidget()
         self.category_list.setFixedWidth(148)
         self.category_list.addItem("スピンボタン")
+        self.category_list.addItem("フォント")
         self.category_list.setCurrentRow(0)
         self.category_list.currentRowChanged.connect(self._on_category_changed)
         body.addWidget(self.category_list)
 
         self.page_stack = QStackedWidget()
         self.page_stack.addWidget(self._build_spinbox_page())
+        self.page_stack.addWidget(self._build_font_page())
         body.addWidget(self.page_stack, stretch=1)
         root.addLayout(body, stretch=1)
 
@@ -123,6 +131,144 @@ class SettingsDialog(QDialog):
         root.addLayout(footer)
 
         self.populate(default_spinbox_settings())
+        self.populate_favorite_fonts(default_favorite_fonts())
+
+    def _build_font_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 4, 0)
+        layout.setSpacing(10)
+
+        card = SectionCard("よく使うフォント（グラフ用ドロップダウンの先頭に固定）")
+        hint = QLabel(
+            "登録したフォントが「書式」「注釈」のフォント一覧の先頭に ★ 付きで表示されます。\n"
+            "登録していないフォントも、一覧の下部または検索入力からそのまま選択できます。"
+        )
+        hint.setObjectName("mutedHint")
+        hint.setWordWrap(True)
+        card.add_widget(hint)
+
+        add_row = QHBoxLayout()
+        add_row.setContentsMargins(0, 0, 0, 0)
+        add_row.setSpacing(6)
+        self.font_add_combo = NoWheelComboBox()
+        self.font_add_combo.setEditable(True)
+        self.font_add_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.font_add_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.font_add_combo.setMinimumContentsLength(12)
+        for fam in installed_font_families():
+            self.font_add_combo.addItem(fam, fam)
+        completer = QCompleter(self.font_add_combo.model(), self.font_add_combo)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.font_add_combo.setCompleter(completer)
+        self.font_add_combo.setCurrentText("")
+        if self.font_add_combo.lineEdit() is not None:
+            self.font_add_combo.lineEdit().setPlaceholderText("フォント名を検索して追加...")
+
+        self.font_add_btn = QPushButton("追加")
+        self.font_add_btn.setObjectName("subtleChip")
+        self.font_add_btn.clicked.connect(self._on_add_favorite_font)
+        add_row.addWidget(self.font_add_combo, stretch=1)
+        add_row.addWidget(self.font_add_btn)
+        add_wrap = QWidget()
+        add_wrap.setLayout(add_row)
+        card.add_widget(add_wrap)
+
+        list_row = QHBoxLayout()
+        list_row.setContentsMargins(0, 0, 0, 0)
+        list_row.setSpacing(8)
+        self.favorite_fonts_list = QListWidget()
+        self.favorite_fonts_list.setMinimumHeight(200)
+        list_row.addWidget(self.favorite_fonts_list, stretch=1)
+
+        btn_col = QVBoxLayout()
+        btn_col.setContentsMargins(0, 0, 0, 0)
+        btn_col.setSpacing(6)
+        self.font_up_btn = QPushButton("上へ")
+        self.font_up_btn.setObjectName("subtleChip")
+        self.font_up_btn.clicked.connect(lambda: self._move_favorite_font(-1))
+        self.font_down_btn = QPushButton("下へ")
+        self.font_down_btn.setObjectName("subtleChip")
+        self.font_down_btn.clicked.connect(lambda: self._move_favorite_font(1))
+        self.font_remove_btn = QPushButton("削除")
+        self.font_remove_btn.setObjectName("subtleChip")
+        self.font_remove_btn.clicked.connect(self._on_remove_favorite_font)
+        btn_col.addWidget(self.font_up_btn)
+        btn_col.addWidget(self.font_down_btn)
+        btn_col.addSpacing(8)
+        btn_col.addWidget(self.font_remove_btn)
+        btn_col.addStretch(1)
+        list_row.addLayout(btn_col)
+
+        list_wrap = QWidget()
+        list_wrap.setLayout(list_row)
+        card.add_widget(list_wrap)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        scroll.setWidget(page)
+        return scroll
+
+    def populate_favorite_fonts(self, fonts: list[str]) -> None:
+        self.favorite_fonts_list.clear()
+        for fam in normalize_favorite_fonts(fonts):
+            self.favorite_fonts_list.addItem(fam)
+        if self.favorite_fonts_list.count() > 0:
+            self.favorite_fonts_list.setCurrentRow(0)
+
+    def current_favorite_fonts(self) -> list[str]:
+        return [
+            self.favorite_fonts_list.item(i).text()
+            for i in range(self.favorite_fonts_list.count())
+        ]
+
+    def _on_add_favorite_font(self) -> None:
+        raw = self.font_add_combo.currentText().strip()
+        if not raw:
+            return
+        installed_by_lower = {f.lower(): f for f in installed_font_families()}
+        canon = installed_by_lower.get(raw.lower())
+        if canon is None:
+            return
+        fonts = self.current_favorite_fonts()
+        if canon.lower() in {f.lower() for f in fonts}:
+            return
+        fonts.append(canon)
+        self.populate_favorite_fonts(fonts)
+        self.favorite_fonts_list.setCurrentRow(self.favorite_fonts_list.count() - 1)
+        self.font_add_combo.setCurrentText("")
+        self.favorite_fonts_changed.emit(fonts)
+
+    def _move_favorite_font(self, delta: int) -> None:
+        row = self.favorite_fonts_list.currentRow()
+        fonts = self.current_favorite_fonts()
+        target = row + delta
+        if not (0 <= row < len(fonts) and 0 <= target < len(fonts)):
+            return
+        fonts[row], fonts[target] = fonts[target], fonts[row]
+        self.populate_favorite_fonts(fonts)
+        self.favorite_fonts_list.setCurrentRow(target)
+        self.favorite_fonts_changed.emit(fonts)
+
+    def _on_remove_favorite_font(self) -> None:
+        row = self.favorite_fonts_list.currentRow()
+        fonts = self.current_favorite_fonts()
+        if not (0 <= row < len(fonts)):
+            return
+        fonts.pop(row)
+        self.populate_favorite_fonts(fonts)
+        if fonts:
+            self.favorite_fonts_list.setCurrentRow(min(row, len(fonts) - 1))
+        self.favorite_fonts_changed.emit(fonts)
 
     def _build_spinbox_page(self) -> QWidget:
         scroll = QScrollArea()
@@ -318,6 +464,11 @@ class SettingsDialog(QDialog):
         self.spinbox_settings_changed.emit(self.current_settings())
 
     def _on_reset_defaults(self) -> None:
+        if self.page_stack.currentIndex() == 1:
+            favs = default_favorite_fonts()
+            self.populate_favorite_fonts(favs)
+            self.favorite_fonts_changed.emit(favs)
+            return
         defaults = default_spinbox_settings()
         self.populate(defaults)
         self.spinbox_settings_changed.emit(defaults)

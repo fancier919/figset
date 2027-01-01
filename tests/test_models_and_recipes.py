@@ -157,6 +157,53 @@ class TestAppStateAndRecipes(unittest.TestCase):
             loaded = load_user_config(cfg_path)
             self.assertEqual(len(loaded["custom_recipes"]), 1)
             self.assertEqual(loaded["custom_recipes"][0]["name"], "MyRecipe")
+            self.assertIsInstance(loaded["favorite_fonts"], list)
+
+    def test_math_fontset_and_annotation_font_roundtrip_and_legacy_fallback(self) -> None:
+        from figset.models import AnnotationData
+
+        chart = ChartModel(
+            font_family="Arial",
+            math_fontset="cm",
+            annotations=[
+                AnnotationData(key="a1", kind="text", text=r"$E = mc^2$", font_family="Consolas")
+            ],
+        )
+        state = chart_to_app_state(chart)
+        self.assertEqual(state["Chart"]["math_fontset"], "cm")
+        self.assertEqual(state["Chart"]["annotations"][0]["font_family"], "Consolas")
+
+        restored = chart_from_app_state(state)
+        self.assertEqual(restored.math_fontset, "cm")
+        self.assertEqual(restored.annotations[0].font_family, "Consolas")
+
+        # Legacy JSON missing math_fontset and annotation font_family
+        del state["Chart"]["math_fontset"]
+        del state["Chart"]["annotations"][0]["font_family"]
+        legacy = chart_from_app_state(state)
+        self.assertEqual(legacy.math_fontset, "auto")
+        self.assertEqual(legacy.annotations[0].font_family, "")
+
+        # Recipe capture & apply preserves math_fontset
+        recipe = capture_recipe_from_chart(chart, "MathRecipe")
+        self.assertEqual(recipe["math_fontset"], "cm")
+        dst = ChartModel()
+        apply_recipe_to_chart(dst, recipe)
+        self.assertEqual(dst.math_fontset, "cm")
+
+    def test_validate_and_safe_mpl_text(self) -> None:
+        from figset.mpl_formatting import safe_mpl_text, validate_mathtext
+
+        self.assertIsNone(validate_mathtext("plain text"))
+        self.assertEqual(safe_mpl_text("plain text"), "plain text")
+
+        valid_math = r"電圧 $V_{\mathrm{rms}}$ ($\mathrm{mV}$)"
+        self.assertIsNone(validate_mathtext(valid_math))
+        self.assertEqual(safe_mpl_text(valid_math), valid_math)
+
+        broken = r"broken $V_{"
+        self.assertIsNotNone(validate_mathtext(broken))
+        self.assertEqual(safe_mpl_text(broken), r"broken \$V_{")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from .models import AxisSettings, ChartModel, ErrorBarSettings, SeriesData
 from .series_types import effective_render_kind, series_type_allowed, set_series_type
 from .style_recipes import apply_standard_series_cycle
+from .math_editor_dialog import open_math_editor
 from .widgets import (
     ColorSwatchButton,
     MarkerPickerWidget,
@@ -36,6 +37,7 @@ from .widgets import (
     SegmentedControl,
     color_dot_pixmap,
     configure_floating_dialog,
+    create_fx_button,
     present_floating_dialog,
 )
 
@@ -171,9 +173,17 @@ class SeriesPanel(QWidget):
         prop_card = SectionCard("選択系列の設定")
         self.name_edit = QLineEdit()
         self.name_edit.editingFinished.connect(self._on_basic_changed)
+        self.name_fx_btn = create_fx_button("系列名（凡例）の数式・記号を編集")
+        self.name_fx_btn.clicked.connect(self._on_name_fx_clicked)
         self.legend_vis_check = QCheckBox("凡例に表示")
         self.legend_vis_check.toggled.connect(self._on_basic_changed)
-        prop_card.add_row("系列名", self.name_edit, self.legend_vis_check, label_width=64)
+        prop_card.add_row(
+            "系列名",
+            self.name_edit,
+            self.name_fx_btn,
+            self.legend_vis_check,
+            label_width=64,
+        )
 
         self.axis_seg = SegmentedControl([("xlPrimary", "主軸"), ("xlSecondary", "第2軸")])
         self.axis_seg.changed.connect(self._on_axis_group_changed)
@@ -510,6 +520,20 @@ class SeriesPanel(QWidget):
         s.legend_visible = self.legend_vis_check.isChecked()
         self.populate(self._chart, self._visible_series)
         self.chart_edited.emit("系列名・凡例表示を変更")
+
+    def _on_name_fx_clicked(self) -> None:
+        if self._chart is None:
+            return
+        result = open_math_editor(
+            self,
+            self.name_edit.text(),
+            font_family=self._chart.font_family,
+            math_fontset=self._chart.math_fontset,
+            title="系列名（凡例）の数式・記号",
+        )
+        if result is not None:
+            self.name_edit.setText(result)
+            self._on_basic_changed()
 
     def _on_axis_group_changed(self, group: str) -> None:
         if self._syncing or self._chart is None:
