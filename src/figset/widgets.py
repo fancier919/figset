@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import math
-from typing import Iterable
+from typing import Any, Iterable, Literal
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPixmap
@@ -30,6 +31,10 @@ from PySide6.QtWidgets import (
 class NoWheelComboBox(QComboBox):
     """ComboBox that ignores wheel events unless opened, avoiding scroll accidents."""
 
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
     def wheelEvent(self, event) -> None:  # type: ignore[override]
         if self.view().isVisible():
             super().wheelEvent(event)
@@ -42,6 +47,203 @@ _WHEEL_STEP_MODIFIERS = (
     | Qt.KeyboardModifier.ShiftModifier
     | Qt.KeyboardModifier.ControlModifier
 )
+
+StepTier = Literal["fine", "normal", "coarse"]
+SpinboxStepMode = Literal["fine", "normal"]
+
+SPINBOX_TIER_ITEMS: tuple[tuple[str, StepTier], ...] = (
+    ("細", "fine"),
+    ("通常", "normal"),
+    ("粗", "coarse"),
+)
+
+# (key, label, is_int, default_fine, default_normal, default_coarse, min_val, max_val)
+SPINBOX_CATEGORY_SPECS: tuple[
+    tuple[str, str, bool, int | float, int | float, int | float, int | float, int | float],
+    ...,
+] = (
+    ("size_px", "サイズ・位置 (px)", True, 1, 10, 50, 1, 500),
+    ("font_pt", "文字サイズ (pt)", False, 0.1, 0.5, 2.0, 0.1, 20.0),
+    ("line_width_pt", "線幅 (pt)", False, 0.1, 0.5, 1.0, 0.1, 10.0),
+    ("marker_pt", "マーカー・先端 (pt)", False, 0.1, 0.5, 2.0, 0.1, 20.0),
+    ("spacing_pt", "距離・余白 (pt)", False, 0.5, 1.0, 4.0, 0.1, 40.0),
+    ("percent", "割合・不透明度 (%)", True, 1, 5, 15, 1, 100),
+    ("coord", "座標・間隔比", False, 0.01, 0.05, 0.5, 0.01, 10.0),
+)
+
+_SPINBOX_SPEC_MAP = {spec[0]: spec for spec in SPINBOX_CATEGORY_SPECS}
+_VALID_STEP_TIERS = {"fine", "normal", "coarse"}
+
+
+def default_spinbox_settings() -> dict[str, Any]:
+    """Return a fresh copy of the default spinbox modifier and category settings."""
+
+    return {
+        "click_modifiers": {
+            "none": "fine",
+            "alt": "normal",
+            "shift": "coarse",
+            "ctrl": "fine",
+        },
+        "wheel_modifiers": {
+            "alt": "normal",
+            "shift": "coarse",
+            "ctrl": "fine",
+        },
+        "category_steps": {
+            key: {"fine": fine, "normal": normal, "coarse": coarse}
+            for key, _label, _is_int, fine, normal, coarse, _min_v, _max_v in SPINBOX_CATEGORY_SPECS
+        },
+    }
+
+
+def _coerce_tier(value: Any, fallback: StepTier) -> StepTier:
+    if isinstance(value, str) and value in _VALID_STEP_TIERS:
+        return value  # type: ignore[return-value]
+    return fallback
+
+
+def normalize_spinbox_settings(
+    raw: Any,
+    *,
+    legacy_mode: str | None = None,
+) -> dict[str, Any]:
+    """Validate and clamp a spinbox settings mapping, honoring legacy mode if absent."""
+
+    result = default_spinbox_settings()
+    if not isinstance(raw, dict):
+        if legacy_mode == "normal":
+            result["click_modifiers"]["none"] = "normal"
+            result["click_modifiers"]["alt"] = "fine"
+        return result
+
+    raw_click = raw.get("click_modifiers")
+    if isinstance(raw_click, dict):
+        for mod_key in ("none", "alt", "shift", "ctrl"):
+            result["click_modifiers"][mod_key] = _coerce_tier(
+                raw_click.get(mod_key),
+                result["click_modifiers"][mod_key],
+            )
+    elif legacy_mode == "normal":
+        result["click_modifiers"]["none"] = "normal"
+        result["click_modifiers"]["alt"] = "fine"
+
+    raw_wheel = raw.get("wheel_modifiers")
+    if isinstance(raw_wheel, dict):
+        for mod_key in ("alt", "shift", "ctrl"):
+            result["wheel_modifiers"][mod_key] = _coerce_tier(
+                raw_wheel.get(mod_key),
+                result["wheel_modifiers"][mod_key],
+            )
+
+    raw_cats = raw.get("category_steps")
+    if isinstance(raw_cats, dict):
+        for key, _label, is_int, _f, _n, _c, min_val, max_val in SPINBOX_CATEGORY_SPECS:
+            entry = raw_cats.get(key)
+            if not isinstance(entry, dict):
+                continue
+            for tier in ("fine", "normal", "coarse"):
+                val = entry.get(tier)
+                try:
+                    num = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(num):
+                    continue
+                clamped = max(float(min_val), min(float(max_val), num))
+                result["category_steps"][key][tier] = (
+                    max(1, int(round(clamped))) if is_int else round(clamped, 2)
+                )
+    return result
+
+
+_SPINBOX_SETTINGS: dict[str, Any] = default_spinbox_settings()
+
+
+def _refresh_all_spinbox_widgets() -> None:
+    app = QApplication.instance()
+    if app is not None:
+        for widget in app.allWidgets():
+            if isinstance(widget, (NoWheelSpinBox, NoWheelDoubleSpinBox, ScrubLabel)):
+                widget.refresh_step_mode()
+
+
+def get_spinbox_settings() -> dict[str, Any]:
+    """Return a deep copy of the active global spinbox settings."""
+
+    return deepcopy(_SPINBOX_SETTINGS)
+
+
+def set_spinbox_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Apply and broadcast normalized spinbox settings to all live widgets."""
+
+    global _SPINBOX_SETTINGS
+    _SPINBOX_SETTINGS = normalize_spinbox_settings(settings)
+    _refresh_all_spinbox_widgets()
+    return deepcopy(_SPINBOX_SETTINGS)
+
+
+def get_spinbox_step_mode() -> SpinboxStepMode:
+    """Return the active default spinbox step mode ('fine' or 'normal')."""
+
+    return "normal" if _SPINBOX_SETTINGS["click_modifiers"]["none"] == "normal" else "fine"
+
+
+def set_spinbox_step_mode(mode: str) -> SpinboxStepMode:
+    """Switch click modifiers between 'fine' and 'normal' presets, keeping custom widths."""
+
+    normalized: SpinboxStepMode = "normal" if str(mode) == "normal" else "fine"
+    if normalized == "fine":
+        _SPINBOX_SETTINGS["click_modifiers"] = {
+            "none": "fine",
+            "alt": "normal",
+            "shift": "coarse",
+            "ctrl": "fine",
+        }
+    else:
+        _SPINBOX_SETTINGS["click_modifiers"] = {
+            "none": "normal",
+            "alt": "fine",
+            "shift": "coarse",
+            "ctrl": "fine",
+        }
+    _refresh_all_spinbox_widgets()
+    return normalized
+
+
+def _resolve_modifier_tier(
+    modifiers: Qt.KeyboardModifier,
+    *,
+    from_wheel: bool = False,
+) -> StepTier:
+    if from_wheel:
+        wheel = _SPINBOX_SETTINGS["wheel_modifiers"]
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            return wheel["shift"]
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            return wheel["ctrl"]
+        return wheel["alt"]
+    click = _SPINBOX_SETTINGS["click_modifiers"]
+    if modifiers & Qt.KeyboardModifier.ShiftModifier:
+        return click["shift"]
+    if modifiers & Qt.KeyboardModifier.ControlModifier:
+        return click["ctrl"]
+    if modifiers & Qt.KeyboardModifier.AltModifier:
+        return click["alt"]
+    return click["none"]
+
+
+def _format_step_tooltip(fine: int | float, normal: int | float, coarse: int | float, *, is_float: bool) -> str:
+    fmt = (lambda v: f"{v:g}") if is_float else (lambda v: f"{int(v)}")
+    by_tier = {"fine": fine, "normal": normal, "coarse": coarse}
+    click = _SPINBOX_SETTINGS["click_modifiers"]
+    wheel = _SPINBOX_SETTINGS["wheel_modifiers"]
+    return (
+        f"刻み: 通常 {fmt(by_tier[click['none']])} / Alt {fmt(by_tier[click['alt']])}"
+        f" / Shift {fmt(by_tier[click['shift']])} / Ctrl {fmt(by_tier[click['ctrl']])}\n"
+        f"ホイール: Alt {fmt(by_tier[wheel['alt']])} / Shift {fmt(by_tier[wheel['shift']])}"
+        f" / Ctrl {fmt(by_tier[wheel['ctrl']])}"
+    )
 
 
 def _wheel_step_delta(event) -> int:
@@ -60,9 +262,11 @@ class NoWheelSpinBox(QSpinBox):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._normal_step = max(1, int(self.singleStep()))
         self._fine_step = 1
         self._coarse_step = self._normal_step * 5
+        self._step_category: str | None = None
         self._wheel_step_override: int | None = None
 
     def set_step_profile(
@@ -71,19 +275,35 @@ class NoWheelSpinBox(QSpinBox):
         *,
         fine: int | None = None,
         coarse: int | None = None,
+        category: str | None = None,
     ) -> None:
-        """Configure normal, fine (Ctrl), and coarse (Shift) integer step sizes."""
+        """Configure normal, fine, and coarse integer step sizes."""
 
         self._normal_step = max(1, int(normal))
         self._fine_step = max(1, int(fine)) if fine is not None else max(1, self._normal_step // 10)
         self._coarse_step = (
             max(1, int(coarse)) if coarse is not None else max(1, self._normal_step * 5)
         )
-        self.setSingleStep(self._normal_step)
-        self.setToolTip(
-            f"刻み: 通常 {self._normal_step} / Shift {self._coarse_step} / Ctrl {self._fine_step}\n"
-            "ホイール: Alt(通常) / Shift(粗) / Ctrl(細)"
-        )
+        self._step_category = category
+        self.refresh_step_mode()
+
+    def _effective_steps(self) -> tuple[int, int, int]:
+        if self._step_category is not None:
+            cat = _SPINBOX_SETTINGS["category_steps"].get(self._step_category)
+            if isinstance(cat, dict):
+                return (
+                    max(1, int(round(float(cat["fine"])))),
+                    max(1, int(round(float(cat["normal"])))),
+                    max(1, int(round(float(cat["coarse"])))),
+                )
+        return (self._fine_step, self._normal_step, self._coarse_step)
+
+    def refresh_step_mode(self) -> None:
+        """Update singleStep and tooltip to match the active global spinbox settings."""
+
+        fine, normal, coarse = self._effective_steps()
+        self.setSingleStep(self.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier, from_wheel=False))
+        self.setToolTip(_format_step_tooltip(fine, normal, coarse, is_float=False))
 
     def step_size_for_modifiers(
         self,
@@ -91,13 +311,13 @@ class NoWheelSpinBox(QSpinBox):
         *,
         from_wheel: bool = False,
     ) -> int:
-        if modifiers & Qt.KeyboardModifier.ShiftModifier:
-            return self._coarse_step
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
-            return self._fine_step
-        if not from_wheel and (modifiers & Qt.KeyboardModifier.AltModifier):
-            return self._fine_step
-        return self._normal_step
+        fine, normal, coarse = self._effective_steps()
+        tier = _resolve_modifier_tier(modifiers, from_wheel=from_wheel)
+        if tier == "fine":
+            return fine
+        if tier == "coarse":
+            return coarse
+        return normal
 
     def stepBy(self, steps: int) -> None:  # type: ignore[override]
         step = (
@@ -131,9 +351,11 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._normal_step = float(self.singleStep())
         self._fine_step = max(0.1, round(self._normal_step / 5.0, 4))
         self._coarse_step = round(self._normal_step * 4.0, 4)
+        self._step_category: str | None = None
         self._wheel_step_override: float | None = None
 
     def set_step_profile(
@@ -142,8 +364,9 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
         *,
         fine: float | None = None,
         coarse: float | None = None,
+        category: str | None = None,
     ) -> None:
-        """Configure normal, fine (Ctrl), and coarse (Shift) float step sizes."""
+        """Configure normal, fine, and coarse float step sizes."""
 
         self._normal_step = float(normal)
         self._fine_step = (
@@ -152,11 +375,28 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
         self._coarse_step = (
             float(coarse) if coarse is not None else round(self._normal_step * 4.0, 4)
         )
-        self.setSingleStep(self._normal_step)
-        self.setToolTip(
-            f"刻み: 通常 {self._normal_step:g} / Shift {self._coarse_step:g} / Ctrl {self._fine_step:g}\n"
-            "ホイール: Alt(通常) / Shift(粗) / Ctrl(細)"
-        )
+        self._step_category = category
+        self.refresh_step_mode()
+
+    def _effective_steps(self) -> tuple[float, float, float]:
+        if self._step_category is not None:
+            cat = _SPINBOX_SETTINGS["category_steps"].get(self._step_category)
+            if isinstance(cat, dict):
+                dec = max(0, int(self.decimals()))
+                min_pos = 10.0 ** (-dec) if dec > 0 else 1.0
+                return (
+                    max(min_pos, round(float(cat["fine"]), dec)),
+                    max(min_pos, round(float(cat["normal"]), dec)),
+                    max(min_pos, round(float(cat["coarse"]), dec)),
+                )
+        return (self._fine_step, self._normal_step, self._coarse_step)
+
+    def refresh_step_mode(self) -> None:
+        """Update singleStep and tooltip to match the active global spinbox settings."""
+
+        fine, normal, coarse = self._effective_steps()
+        self.setSingleStep(self.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier, from_wheel=False))
+        self.setToolTip(_format_step_tooltip(fine, normal, coarse, is_float=True))
 
     def step_size_for_modifiers(
         self,
@@ -164,13 +404,13 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
         *,
         from_wheel: bool = False,
     ) -> float:
-        if modifiers & Qt.KeyboardModifier.ShiftModifier:
-            return self._coarse_step
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
-            return self._fine_step
-        if not from_wheel and (modifiers & Qt.KeyboardModifier.AltModifier):
-            return self._fine_step
-        return self._normal_step
+        fine, normal, coarse = self._effective_steps()
+        tier = _resolve_modifier_tier(modifiers, from_wheel=from_wheel)
+        if tier == "fine":
+            return fine
+        if tier == "coarse":
+            return coarse
+        return normal
 
     def stepBy(self, steps: int) -> None:  # type: ignore[override]
         step = (
@@ -221,7 +461,18 @@ class ScrubLabel(QLabel):
         if muted:
             self.setProperty("muted", "true")
         self.setCursor(Qt.CursorShape.SizeHorCursor)
-        self.setToolTip("左右ドラッグで数値を調整（Shift: 粗く / Ctrl: 細かく）")
+        self.refresh_step_mode()
+
+    def refresh_step_mode(self) -> None:
+        """Update scrub tooltip to match the active global spinbox settings."""
+
+        tier_ja = {"fine": "細", "normal": "通常", "coarse": "粗"}
+        click = _SPINBOX_SETTINGS["click_modifiers"]
+        self.setToolTip(
+            f"左右ドラッグで数値を調整（通常: {tier_ja[click['none']]} / "
+            f"Alt: {tier_ja[click['alt']]} / Shift: {tier_ja[click['shift']]} / "
+            f"Ctrl: {tier_ja[click['ctrl']]}）"
+        )
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton and self._target.isEnabled():

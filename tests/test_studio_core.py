@@ -42,7 +42,15 @@ from figset.models import AxisSettings, ChartModel, DataSettings, ErrorBarSettin
 from figset.mpl_canvas import ChartCanvas
 from figset.plot_geometry import resolved_plot_rect_px
 from figset.preview_feedback import DEFAULT_HOVER_FEEDBACK_DELAY_SECONDS
-from figset.widgets import NoWheelDoubleSpinBox, NoWheelSpinBox, ScrubLabel
+from figset.widgets import (
+    NoWheelDoubleSpinBox,
+    NoWheelSpinBox,
+    ScrubLabel,
+    default_spinbox_settings,
+    get_spinbox_step_mode,
+    set_spinbox_settings,
+    set_spinbox_step_mode,
+)
 from figset.mpl_formatting import (
     axis_exponent_tag,
     format_power10_value,
@@ -455,113 +463,268 @@ class TestSampleLoadingAndStudioWindow(unittest.TestCase):
         int_spin.set_step_profile(10, fine=1, coarse=50)
         int_spin.setValue(400)
 
-        self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier), 10)
-        self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ShiftModifier), 50)
-        self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ControlModifier), 1)
-        self.assertEqual(
-            int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=False),
-            1,
-        )
-        self.assertEqual(
-            int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=True),
-            10,
-        )
-
-        host = QWidget()
-        layout = QVBoxLayout(host)
-        focus_holder = QPushButton("focus")
-        layout.addWidget(focus_holder)
-        layout.addWidget(int_spin)
-
-        dbl_spin = NoWheelDoubleSpinBox()
-        dbl_spin.setRange(0.0, 50.0)
-        dbl_spin.setDecimals(1)
-        dbl_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
-        dbl_spin.setValue(2.0)
-        layout.addWidget(dbl_spin)
-
-        host.show()
-        focus_holder.setFocus()
-        app.processEvents()
-        self.assertFalse(int_spin.hasFocus())
-        self.assertFalse(dbl_spin.hasFocus())
-
-        def send_wheel(
-            widget: QWidget,
-            modifiers: Qt.KeyboardModifier,
-            delta_y: int = 120,
-            delta_x: int = 0,
-        ) -> QWheelEvent:
-            ev = QWheelEvent(
-                QPointF(10, 10),
-                QPointF(10, 10),
-                QPoint(0, 0),
-                QPoint(delta_x, delta_y),
-                Qt.MouseButton.NoButton,
-                modifiers,
-                Qt.ScrollPhase.NoScrollPhase,
-                False,
+        try:
+            # Default "fine" mode: NoModifier=fine, Alt(click)=normal, Shift=coarse, Ctrl=fine
+            self.assertEqual(get_spinbox_step_mode(), "fine")
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier), 1)
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ShiftModifier), 50)
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ControlModifier), 1)
+            self.assertEqual(
+                int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=False),
+                10,
             )
-            widget.wheelEvent(ev)
-            return ev
+            self.assertEqual(
+                int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=True),
+                10,
+            )
+            self.assertIn("通常 1", int_spin.toolTip())
+            self.assertIn("Alt 10", int_spin.toolTip())
 
-        # Unfocused plain wheel is ignored
-        ev1 = send_wheel(int_spin, Qt.KeyboardModifier.NoModifier)
-        self.assertFalse(ev1.isAccepted())
-        self.assertEqual(int_spin.value(), 400)
+            # Switching to "normal" mode swaps NoModifier and Alt(click) live
+            set_spinbox_step_mode("normal")
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier), 10)
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ShiftModifier), 50)
+            self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.ControlModifier), 1)
+            self.assertEqual(
+                int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=False),
+                1,
+            )
+            self.assertEqual(
+                int_spin.step_size_for_modifiers(Qt.KeyboardModifier.AltModifier, from_wheel=True),
+                10,
+            )
+            self.assertIn("通常 10", int_spin.toolTip())
+            self.assertIn("Alt 1", int_spin.toolTip())
+            self.assertIn("Ctrl 1", int_spin.toolTip())
 
-        # Unfocused 1-key Alt+Wheel works (+10)
-        ev2 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier)
-        self.assertTrue(ev2.isAccepted())
-        self.assertEqual(int_spin.value(), 410)
+            # Restore default "fine" mode for wheel checks
+            set_spinbox_step_mode("fine")
 
-        # 1-key Shift+Wheel uses coarse (+50)
-        ev3 = send_wheel(int_spin, Qt.KeyboardModifier.ShiftModifier)
-        self.assertTrue(ev3.isAccepted())
-        self.assertEqual(int_spin.value(), 460)
+            host = QWidget()
+            layout = QVBoxLayout(host)
+            focus_holder = QPushButton("focus")
+            layout.addWidget(focus_holder)
+            layout.addWidget(int_spin)
 
-        # 1-key Ctrl+Wheel uses fine (+1)
-        ev4 = send_wheel(int_spin, Qt.KeyboardModifier.ControlModifier)
-        self.assertTrue(ev4.isAccepted())
-        self.assertEqual(int_spin.value(), 461)
+            dbl_spin = NoWheelDoubleSpinBox()
+            dbl_spin.setRange(0.0, 50.0)
+            dbl_spin.setDecimals(1)
+            dbl_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+            dbl_spin.setValue(2.0)
+            layout.addWidget(dbl_spin)
 
-        # Focused plain wheel is STILL ignored
-        int_spin.setFocus()
-        app.processEvents()
-        ev5 = send_wheel(int_spin, Qt.KeyboardModifier.NoModifier)
-        self.assertFalse(ev5.isAccepted())
-        self.assertEqual(int_spin.value(), 461)
+            host.show()
+            focus_holder.setFocus()
+            app.processEvents()
+            self.assertFalse(int_spin.hasFocus())
+            self.assertFalse(dbl_spin.hasFocus())
 
-        # Focused 1-key Alt+Wheel works (+10)
-        ev6 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier)
-        self.assertTrue(ev6.isAccepted())
-        self.assertEqual(int_spin.value(), 471)
+            def send_wheel(
+                widget: QWidget,
+                modifiers: Qt.KeyboardModifier,
+                delta_y: int = 120,
+                delta_x: int = 0,
+            ) -> QWheelEvent:
+                ev = QWheelEvent(
+                    QPointF(10, 10),
+                    QPointF(10, 10),
+                    QPoint(0, 0),
+                    QPoint(delta_x, delta_y),
+                    Qt.MouseButton.NoButton,
+                    modifiers,
+                    Qt.ScrollPhase.NoScrollPhase,
+                    False,
+                )
+                widget.wheelEvent(ev)
+                return ev
 
-        # Windows Qt6 Alt+Wheel swaps y delta into x delta
-        ev7 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier, delta_y=0, delta_x=120)
-        self.assertTrue(ev7.isAccepted())
-        self.assertEqual(int_spin.value(), 481)
+            # Unfocused plain wheel is ignored
+            ev1 = send_wheel(int_spin, Qt.KeyboardModifier.NoModifier)
+            self.assertFalse(ev1.isAccepted())
+            self.assertEqual(int_spin.value(), 400)
 
-        ev8 = send_wheel(int_spin, Qt.KeyboardModifier.ShiftModifier, delta_y=0, delta_x=-120)
-        self.assertTrue(ev8.isAccepted())
-        self.assertEqual(int_spin.value(), 431)
+            # Unfocused 1-key Alt+Wheel works (+10)
+            ev2 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier)
+            self.assertTrue(ev2.isAccepted())
+            self.assertEqual(int_spin.value(), 410)
 
-        send_wheel(dbl_spin, Qt.KeyboardModifier.AltModifier)
-        self.assertAlmostEqual(dbl_spin.value(), 2.5, places=4)
-        send_wheel(dbl_spin, Qt.KeyboardModifier.ControlModifier)
-        self.assertAlmostEqual(dbl_spin.value(), 2.6, places=4)
-        send_wheel(
-            dbl_spin,
-            Qt.KeyboardModifier.ControlModifier,
-            delta_y=0,
-            delta_x=-120,
-        )
-        self.assertAlmostEqual(dbl_spin.value(), 2.5, places=4)
+            # 1-key Shift+Wheel uses coarse (+50)
+            ev3 = send_wheel(int_spin, Qt.KeyboardModifier.ShiftModifier)
+            self.assertTrue(ev3.isAccepted())
+            self.assertEqual(int_spin.value(), 460)
 
-        host.close()
-        host.deleteLater()
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
+            # 1-key Ctrl+Wheel uses fine (+1)
+            ev4 = send_wheel(int_spin, Qt.KeyboardModifier.ControlModifier)
+            self.assertTrue(ev4.isAccepted())
+            self.assertEqual(int_spin.value(), 461)
+
+            # Focused plain wheel is STILL ignored
+            int_spin.setFocus()
+            app.processEvents()
+            ev5 = send_wheel(int_spin, Qt.KeyboardModifier.NoModifier)
+            self.assertFalse(ev5.isAccepted())
+            self.assertEqual(int_spin.value(), 461)
+
+            # Focused 1-key Alt+Wheel works (+10)
+            ev6 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier)
+            self.assertTrue(ev6.isAccepted())
+            self.assertEqual(int_spin.value(), 471)
+
+            # Windows Qt6 Alt+Wheel swaps y delta into x delta
+            ev7 = send_wheel(int_spin, Qt.KeyboardModifier.AltModifier, delta_y=0, delta_x=120)
+            self.assertTrue(ev7.isAccepted())
+            self.assertEqual(int_spin.value(), 481)
+
+            ev8 = send_wheel(int_spin, Qt.KeyboardModifier.ShiftModifier, delta_y=0, delta_x=-120)
+            self.assertTrue(ev8.isAccepted())
+            self.assertEqual(int_spin.value(), 431)
+
+            send_wheel(dbl_spin, Qt.KeyboardModifier.AltModifier)
+            self.assertAlmostEqual(dbl_spin.value(), 2.5, places=4)
+            send_wheel(dbl_spin, Qt.KeyboardModifier.ControlModifier)
+            self.assertAlmostEqual(dbl_spin.value(), 2.6, places=4)
+            send_wheel(
+                dbl_spin,
+                Qt.KeyboardModifier.ControlModifier,
+                delta_y=0,
+                delta_x=-120,
+            )
+            self.assertAlmostEqual(dbl_spin.value(), 2.5, places=4)
+
+            # SettingsDialog: modifier presets, custom keys, per-category step widths, persistence & reset
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_path = Path(tmp) / "config.json"
+                w1 = FigSetStudioWindow(config_path=cfg_path)
+                try:
+                    w1.open_settings_dialog()
+                    sdlg = w1.settings_dialog
+                    self.assertTrue(sdlg.isVisible())
+                    self.assertFalse(sdlg.isModal())
+
+                    # Unfocused plain wheel over SettingsDialog spinboxes must neither
+                    # change values nor steal focus.
+                    sdlg.close_btn.setFocus()
+                    app.processEvents()
+                    for sspin in (
+                        sdlg.category_spins["size_px"]["fine"],
+                        sdlg.category_spins["font_pt"]["fine"],
+                    ):
+                        self.assertEqual(sspin.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+                        self.assertFalse(sspin.hasFocus())
+                        before_val = sspin.value()
+                        wev = QWheelEvent(
+                            QPointF(10, 10),
+                            QPointF(10, 10),
+                            QPoint(0, 0),
+                            QPoint(0, 120),
+                            Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase,
+                            False,
+                        )
+                        QApplication.sendEvent(sspin, wev)
+                        app.processEvents()
+                        self.assertFalse(wev.isAccepted())
+                        self.assertEqual(sspin.value(), before_val)
+                        self.assertFalse(sspin.hasFocus())
+                        self.assertFalse(sspin.lineEdit().hasFocus())
+
+                    # Default category step widths apply to live style_panel spinboxes
+                    self.assertAlmostEqual(
+                        w1.style_panel.axis_label_size_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        0.1,
+                    )
+                    self.assertEqual(
+                        w1.style_panel.chart_w_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        1,
+                    )
+
+                    # Preset normal button swaps NoModifier and Alt live
+                    sdlg.preset_normal_btn.click()
+                    self.assertEqual(get_spinbox_step_mode(), "normal")
+                    self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier), 10)
+                    sdlg.preset_fine_btn.click()
+                    self.assertEqual(get_spinbox_step_mode(), "fine")
+                    self.assertEqual(int_spin.step_size_for_modifiers(Qt.KeyboardModifier.NoModifier), 1)
+
+                    # Custom modifier mapping & custom category widths apply live and persist
+                    sdlg.click_mod_combos["ctrl"].setCurrentIndex(
+                        sdlg.click_mod_combos["ctrl"].findData("coarse")
+                    )
+                    sdlg.category_spins["font_pt"]["fine"].setValue(0.5)
+                    sdlg.category_spins["size_px"]["fine"].setValue(5)
+                    app.processEvents()
+
+                    self.assertAlmostEqual(
+                        w1.style_panel.axis_label_size_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        0.5,
+                    )
+                    self.assertEqual(
+                        w1.style_panel.chart_w_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        5,
+                    )
+                    self.assertEqual(
+                        w1.style_panel.chart_w_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.ControlModifier
+                        ),
+                        50,
+                    )
+                    self.assertIn("通常 5", w1.style_panel.chart_w_spin.toolTip())
+                    saved_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        saved_cfg["spinbox_settings"]["click_modifiers"]["ctrl"],
+                        "coarse",
+                    )
+                    self.assertEqual(
+                        saved_cfg["spinbox_settings"]["category_steps"]["size_px"]["fine"],
+                        5,
+                    )
+                finally:
+                    w1.close()
+                    w1.deleteLater()
+
+                set_spinbox_settings(default_spinbox_settings())
+                w2 = FigSetStudioWindow(config_path=cfg_path)
+                try:
+                    self.assertEqual(
+                        w2.style_panel.chart_w_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        5,
+                    )
+                    w2.open_settings_dialog()
+                    w2.settings_dialog.reset_defaults_btn.click()
+                    app.processEvents()
+                    self.assertEqual(
+                        w2.style_panel.chart_w_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        1,
+                    )
+                    self.assertAlmostEqual(
+                        w2.style_panel.axis_label_size_spin.step_size_for_modifiers(
+                            Qt.KeyboardModifier.NoModifier
+                        ),
+                        0.1,
+                    )
+                finally:
+                    w2.close()
+                    w2.deleteLater()
+
+            host.close()
+            host.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+        finally:
+            set_spinbox_settings(default_spinbox_settings())
 
     def test_scrub_label_horizontal_drag(self) -> None:
         app = ensure_qapp()
@@ -602,14 +765,25 @@ class TestSampleLoadingAndStudioWindow(unittest.TestCase):
             label.mouseMoveEvent(move)
             label.mouseReleaseEvent(release)
 
-        drag_right(18, Qt.KeyboardModifier.NoModifier)  # 3 steps * 10 = +30
-        self.assertEqual(spin.value(), 430)
+        try:
+            set_spinbox_step_mode("fine")
+            drag_right(18, Qt.KeyboardModifier.NoModifier)  # 3 steps * 1 = +3
+            self.assertEqual(spin.value(), 403)
 
-        drag_right(18, Qt.KeyboardModifier.ShiftModifier)  # 3 steps * 50 = +150
-        self.assertEqual(spin.value(), 580)
+            drag_right(18, Qt.KeyboardModifier.AltModifier)  # 3 steps * 10 = +30
+            self.assertEqual(spin.value(), 433)
 
-        drag_right(18, Qt.KeyboardModifier.ControlModifier)  # 3 steps * 1 = +3
-        self.assertEqual(spin.value(), 583)
+            drag_right(18, Qt.KeyboardModifier.ShiftModifier)  # 3 steps * 50 = +150
+            self.assertEqual(spin.value(), 583)
+
+            set_spinbox_step_mode("normal")
+            drag_right(18, Qt.KeyboardModifier.NoModifier)  # 3 steps * 10 = +30
+            self.assertEqual(spin.value(), 613)
+
+            drag_right(18, Qt.KeyboardModifier.AltModifier)  # 3 steps * 1 = +3
+            self.assertEqual(spin.value(), 616)
+        finally:
+            set_spinbox_step_mode("fine")
 
         label.close()
         spin.close()
@@ -4854,6 +5028,98 @@ def create_plugin():
                 preview.zoom_seg._buttons["fit"].click()
                 app.processEvents()
 
+                # Clicking inside preview keeps it open
+                in_pos = QPointF(10.0, 10.0)
+                QApplication.sendEvent(
+                    preview.image_label,
+                    QMouseEvent(
+                        QEvent.Type.MouseButtonPress,
+                        in_pos,
+                        preview.image_label.mapToGlobal(in_pos),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    ),
+                )
+                app.processEvents()
+                self.assertTrue(preview.isVisible())
+
+                # Clicking outside preview on gallery background closes preview (keeps gallery open)
+                out_global = dlg.mapToGlobal(QPoint(dlg.width() + 40, dlg.height() + 40))
+                out_local = QPointF(dlg.board_canvas.mapFromGlobal(out_global))
+                QApplication.sendEvent(
+                    dlg.board_canvas,
+                    QMouseEvent(
+                        QEvent.Type.MouseButtonPress,
+                        out_local,
+                        QPointF(out_global),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    ),
+                )
+                app.processEvents()
+                self.assertFalse(preview.isVisible())
+                self.assertTrue(dlg.isVisible())
+
+                # Re-open, then click press+release on a gallery card outside preview:
+                # preview closes and release is swallowed so it does not immediately re-open
+                c_sq.expand_btn.click()
+                app.processEvents()
+                self.assertTrue(preview.isVisible())
+                card_global = preview.frameGeometry().bottomRight() + QPoint(60, 60)
+                card_local = QPointF(c_wide.mapFromGlobal(card_global))
+                QApplication.sendEvent(
+                    c_wide,
+                    QMouseEvent(
+                        QEvent.Type.MouseButtonPress,
+                        card_local,
+                        QPointF(card_global),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    ),
+                )
+                QApplication.sendEvent(
+                    c_wide,
+                    QMouseEvent(
+                        QEvent.Type.MouseButtonRelease,
+                        card_local,
+                        QPointF(card_global),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    ),
+                )
+                app.processEvents()
+                self.assertFalse(preview.isVisible())
+                self.assertTrue(dlg.isVisible())
+
+                # Re-open, then click on main window canvas outside preview: preview closes
+                c_sq.expand_btn.click()
+                app.processEvents()
+                self.assertTrue(preview.isVisible())
+                win_global = preview.frameGeometry().topLeft() - QPoint(60, 60)
+                win_local = QPointF(window.canvas.mapFromGlobal(win_global))
+                QApplication.sendEvent(
+                    window.canvas,
+                    QMouseEvent(
+                        QEvent.Type.MouseButtonPress,
+                        win_local,
+                        QPointF(win_global),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    ),
+                )
+                app.processEvents()
+                self.assertFalse(preview.isVisible())
+
+                # Re-open preview for switching test below
+                c_sq.expand_btn.click()
+                app.processEvents()
+                self.assertTrue(preview.isVisible())
+
                 # Make unsaved edit on ByApp_1: live unsaved card appears in gallery
                 doc.chart.title = "未保存の編集"
                 window._record_edit(doc, sync_panels=False)
@@ -4940,7 +5206,7 @@ def create_plugin():
                 self.assertIn("gallery_demo.json", opened_names)
                 self.assertIn("test_all_series_secondary_axes.json", opened_names)
 
-                # All 9 floating dialogs allow minimize, maximize, and close (not Tool)
+                # All 10 floating dialogs allow minimize, maximize, and close (not Tool)
                 floating_dialogs = (
                     window.style_detail_dialog,
                     window.axis_detail_dialog,
@@ -4951,6 +5217,7 @@ def create_plugin():
                     window.mpl_commands_dialog,
                     window.state_gallery_dialog,
                     window.state_gallery_dialog.preview_dialog,
+                    window.settings_dialog,
                 )
                 for fdlg in floating_dialogs:
                     flags = fdlg.windowFlags()
@@ -4963,6 +5230,66 @@ def create_plugin():
                     self.assertTrue(bool(flags & Qt.WindowType.WindowMaximizeButtonHint))
                     self.assertTrue(bool(flags & Qt.WindowType.WindowCloseButtonHint))
                     self.assertFalse(fdlg.isModal())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
+    def test_clicking_outside_chart_clears_selection(self) -> None:
+        app = ensure_qapp()
+        sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.resize(1200, 800)
+                window.show()
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                doc.chart.sizes.chart_width_px = 420
+                doc.chart.sizes.chart_height_px = 300
+                window._refresh_all_ui()
+                window._flush_pending_redraw()
+                app.processEvents()
+
+                # Pick an artist (first series) so selected_target() is non-None
+                target_aid = next(
+                    aid
+                    for aid, (tt, _tk) in window.canvas.pick_targets.items()
+                    if tt == "series"
+                )
+                window.canvas._select_artist(target_aid)
+                window.canvas.selection_changed.emit("Series", "series", doc.chart.series[0].key)
+                self.assertIsNotNone(window.canvas.selected_target())
+
+                # Also populate point selection
+                pid = doc.chart.series[0].point_ids[0]
+                window.canvas.set_selected_points({pid})
+                self.assertEqual(window.canvas.selected_point_ids, {pid})
+
+                # Click outside the chart on the empty artboard margin (2, 2)
+                vp = window.canvas_scroll.viewport()
+                canvas_top_left = window.canvas.mapTo(vp, QPoint(0, 0))
+                self.assertGreater(canvas_top_left.x(), 4)
+                outside_pos = QPointF(2.0, 2.0)
+                press = QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    outside_pos,
+                    vp.mapToGlobal(outside_pos),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                QApplication.sendEvent(vp, press)
+                app.processEvents()
+
+                self.assertIsNone(window.canvas.selected_target())
+                self.assertEqual(window.canvas.selected_point_ids, set())
+                self.assertEqual(
+                    window.selection_pill.text(),
+                    "選択なし（グラフ要素をクリックで編集）",
+                )
             finally:
                 window.close()
                 window.deleteLater()

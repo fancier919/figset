@@ -227,6 +227,8 @@ class StatePreviewDialog(QDialog):
         self._entry: StateEntry | None = None
         self._pixmap: QPixmap = QPixmap()
         self._positioned_once = False
+        self._app_filter_installed = False
+        self._swallow_release_widget: QWidget | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -460,6 +462,82 @@ class StatePreviewDialog(QDialog):
         super().resizeEvent(event)
         if self.zoom_seg.current() == "fit":
             self._refresh_pixmap()
+
+    def _install_app_filter(self) -> None:
+        if self._app_filter_installed:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+
+    def _remove_app_filter(self) -> None:
+        if not self._app_filter_installed:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        self._app_filter_installed = False
+
+    def _clear_swallow_release(self) -> None:
+        self._swallow_release_widget = None
+        if not self.isVisible():
+            self._remove_app_filter()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._install_app_filter()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        super().hideEvent(event)
+        if self._swallow_release_widget is None:
+            self._remove_app_filter()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._swallow_release_widget = None
+        self._remove_app_filter()
+        super().closeEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (
+            self._swallow_release_widget is not None
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and watched is self._swallow_release_widget
+        ):
+            self._swallow_release_widget = None
+            if not self.isVisible():
+                self._remove_app_filter()
+            return True
+
+        if not self.isVisible() or event.type() != QEvent.Type.MouseButtonPress:
+            return super().eventFilter(watched, event)
+
+        if (
+            QApplication.activeModalWidget() is not None
+            or QApplication.activePopupWidget() is not None
+        ):
+            return super().eventFilter(watched, event)
+
+        is_inside = isinstance(watched, QWidget) and (
+            watched is self or self.isAncestorOf(watched)
+        )
+        if not is_inside and hasattr(event, "globalPosition"):
+            is_inside = self.frameGeometry().contains(event.globalPosition().toPoint())
+        if is_inside:
+            return super().eventFilter(watched, event)
+
+        parent = self.parentWidget()
+        on_parent_gallery = isinstance(watched, QWidget) and parent is not None and (
+            watched is parent or parent.isAncestorOf(watched)
+        )
+        if on_parent_gallery:
+            self._swallow_release_widget = watched
+            QTimer.singleShot(400, self._clear_swallow_release)
+            self.hide()
+            return True
+
+        self.hide()
+        return False
 
     def _on_switch_clicked(self) -> None:
         if self._entry is not None and not self._entry.is_live_unsaved:

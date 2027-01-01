@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QMimeData, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QDragEnterEvent, QDropEvent, QKeyEvent, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -61,6 +61,7 @@ from .panel_axis import AxisDetailDialog, AxisPanel
 from .panel_legend import LegendDetailDialog, LegendExtraPanel
 from .panel_series import SeriesDetailDialog, SeriesPanel
 from .panel_style import StyleDetailDialog, StyleFramePanel
+from .settings_dialog import SettingsDialog
 from .state_gallery_dialog import StateGalleryDialog
 from .plot_geometry import resolved_plot_rect_px
 from .plugins import (
@@ -81,7 +82,12 @@ from .style_recipes import (
     save_user_config,
 )
 from .theme import load_app_icon, studio_stylesheet
-from .widgets import NoWheelComboBox, SegmentedControl, ToastBanner
+from .widgets import (
+    NoWheelComboBox,
+    SegmentedControl,
+    ToastBanner,
+    set_spinbox_settings,
+)
 
 
 UNDO_LIMIT = 50
@@ -123,12 +129,13 @@ class FigSetStudioWindow(QMainWindow):
         icon = load_app_icon()
         if not icon.isNull():
             self.setWindowIcon(icon)
-        self.resize(1380, 840)
+        self.resize(1270, 640)
         self.setAcceptDrops(True)
 
         self.mapper = ExcelChartMapper()
         self._config_path = config_path
         self.user_config = load_user_config(self._config_path)
+        set_spinbox_settings(self.user_config["spinbox_settings"])
         self._locked_plot_area: dict[str, Any] | None = deepcopy(
             self.user_config.get("locked_plot_area")
         )
@@ -298,6 +305,11 @@ class FigSetStudioWindow(QMainWindow):
         self.tools_menu.addAction(self.act_mpl_commands)
         self.tools_menu.addSeparator()
         self.tools_menu.addAction(self.act_state_gallery)
+        self.tools_menu.addSeparator()
+        self.act_settings = QAction("設定...", self)
+        self.act_settings.setShortcut("Ctrl+,")
+        self.act_settings.triggered.connect(self.open_settings_dialog)
+        self.tools_menu.addAction(self.act_settings)
         self.tools_menu_btn.setMenu(self.tools_menu)
 
         layout.addWidget(self.top_recipe_menu_btn)
@@ -445,6 +457,7 @@ class FigSetStudioWindow(QMainWindow):
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
         )
         self.canvas_scroll.setWidget(self.canvas)
+        self.canvas_scroll.viewport().installEventFilter(self)
         cp_layout.addWidget(self.canvas_scroll, stretch=1)
         self.stage_stack.addWidget(canvas_page)
 
@@ -566,6 +579,7 @@ class FigSetStudioWindow(QMainWindow):
         )
         self.mpl_commands_dialog = MplCommandsDialog(parent=self)
         self.state_gallery_dialog = StateGalleryDialog(mapper=self.mapper, parent=self)
+        self.settings_dialog = SettingsDialog(parent=self)
 
         self.style_panel.chart_edited.connect(self._on_style_panel_chart_edited)
         self.style_panel.plot_lock_toggled.connect(self._on_plot_lock_toggled)
@@ -625,6 +639,9 @@ class FigSetStudioWindow(QMainWindow):
         )
         self.state_gallery_dialog.visibility_changed.connect(
             self._on_state_gallery_visibility_changed
+        )
+        self.settings_dialog.spinbox_settings_changed.connect(
+            self._on_spinbox_settings_changed
         )
         self.mpl_commands_dialog.dialog_visibility_changed.connect(
             self._on_mpl_commands_visibility_changed
@@ -1443,6 +1460,18 @@ class FigSetStudioWindow(QMainWindow):
         self._refresh_recipe_lists()
         self._show_toast(f"レシピ「{name}」を削除しました")
 
+    def open_settings_dialog(self) -> None:
+        self.settings_dialog.populate(self.user_config["spinbox_settings"])
+        self.settings_dialog.present_near(self)
+
+    def _on_spinbox_settings_changed(self, settings: dict[str, Any]) -> None:
+        applied = set_spinbox_settings(settings)
+        self.user_config["spinbox_settings"] = applied
+        self.user_config["spinbox_step_mode"] = (
+            "normal" if applied["click_modifiers"]["none"] == "normal" else "fine"
+        )
+        save_user_config(self.user_config, self._config_path)
+
     def _on_plot_lock_toggled(self, checked: bool) -> None:
         if self._syncing_chrome:
             return
@@ -1838,6 +1867,22 @@ class FigSetStudioWindow(QMainWindow):
 
     def _on_canvas_selection_cleared(self) -> None:
         self.selection_pill.setText("選択なし（グラフ要素をクリックで編集）")
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (
+            watched is self.canvas_scroll.viewport()
+            and event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            pos = event.position().toPoint()
+            canvas_pos = self.canvas.mapFrom(self.canvas_scroll.viewport(), pos)
+            if not self.canvas.rect().contains(canvas_pos):
+                if self.canvas.selected_target() is not None:
+                    self.canvas.clear_selection()
+                if self.canvas.selected_point_ids:
+                    self.canvas.set_selected_points(set())
+                    self.canvas.point_selection_cleared.emit()
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -2608,4 +2653,5 @@ class FigSetStudioWindow(QMainWindow):
         self.series_detail_dialog.close()
         self.legend_detail_dialog.close()
         self.state_gallery_dialog.close()
+        self.settings_dialog.close()
         super().closeEvent(event)

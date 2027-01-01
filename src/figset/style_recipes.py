@@ -10,6 +10,7 @@ from typing import Any
 
 from .models import AxisSettings, ChartModel
 from .plot_geometry import resolved_plot_rect_px
+from .widgets import default_spinbox_settings, normalize_spinbox_settings
 
 
 DEFAULT_CONFIG_PATH = Path.home() / ".figset" / "config.json"
@@ -713,6 +714,8 @@ def load_user_config(path: Path | None = None) -> dict[str, Any]:
         "locked_plot_area": None,
         "last_recipe_name": BUILTIN_STYLE_RECIPES[0]["name"],
         "plugin_configs": {},
+        "spinbox_step_mode": "fine",
+        "spinbox_settings": default_spinbox_settings(),
     }
     if not target.exists():
         return default
@@ -730,6 +733,15 @@ def load_user_config(path: Path | None = None) -> dict[str, Any]:
     default["locked_plot_area"] = deepcopy(locked) if isinstance(locked, dict) else None
     if isinstance(raw.get("last_recipe_name"), str):
         default["last_recipe_name"] = raw["last_recipe_name"]
+    legacy_mode = raw.get("spinbox_step_mode") if raw.get("spinbox_step_mode") in {"fine", "normal"} else None
+    spin_settings = normalize_spinbox_settings(
+        raw.get("spinbox_settings"),
+        legacy_mode=legacy_mode,
+    )
+    default["spinbox_settings"] = spin_settings
+    default["spinbox_step_mode"] = (
+        "normal" if spin_settings["click_modifiers"]["none"] == "normal" else "fine"
+    )
     plugin_cfgs = raw.get("plugin_configs")
     if isinstance(plugin_cfgs, dict):
         default["plugin_configs"] = {

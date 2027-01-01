@@ -207,7 +207,7 @@ class AnnotationsDialog(QDialog):
         self.text_color_btn.color_changed.connect(lambda _c: self._on_text_props_changed())
         self.font_size_spin = NoWheelDoubleSpinBox()
         self.font_size_spin.setRange(5.0, 36.0)
-        self.font_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        self.font_size_spin.set_step_profile(0.5, fine=0.1, coarse=2.0, category="font_pt")
         self.font_size_spin.setDecimals(1)
         self.font_size_spin.setFixedWidth(64)
         self.font_size_spin.valueChanged.connect(self._on_text_props_changed)
@@ -298,7 +298,7 @@ class AnnotationsDialog(QDialog):
         self.line_style_combo.currentIndexChanged.connect(self._on_style_changed)
         self.line_width_spin = NoWheelDoubleSpinBox()
         self.line_width_spin.setRange(0.0, 12.0)
-        self.line_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.line_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0, category="line_width_pt")
         self.line_width_spin.setDecimals(1)
         self.line_width_spin.setFixedWidth(64)
         self.line_width_spin.valueChanged.connect(self._on_style_changed)
@@ -313,7 +313,7 @@ class AnnotationsDialog(QDialog):
         self.edge_alpha_spin = NoWheelSpinBox()
         self.edge_alpha_spin.setRange(0, 100)
         self.edge_alpha_spin.setSuffix("%")
-        self.edge_alpha_spin.set_step_profile(5, fine=1, coarse=20)
+        self.edge_alpha_spin.set_step_profile(5, fine=1, coarse=20, category="percent")
         self.edge_alpha_spin.setFixedWidth(68)
         self.edge_alpha_spin.valueChanged.connect(self._on_style_changed)
         self.style_card.add_row(
@@ -329,7 +329,7 @@ class AnnotationsDialog(QDialog):
         self.face_alpha_spin = NoWheelSpinBox()
         self.face_alpha_spin.setRange(0, 100)
         self.face_alpha_spin.setSuffix("%")
-        self.face_alpha_spin.set_step_profile(5, fine=1, coarse=20)
+        self.face_alpha_spin.set_step_profile(5, fine=1, coarse=20, category="percent")
         self.face_alpha_spin.setFixedWidth(68)
         self.face_alpha_spin.valueChanged.connect(self._on_style_changed)
         self.style_card.add_row(
@@ -365,7 +365,7 @@ class AnnotationsDialog(QDialog):
         spin = NoWheelDoubleSpinBox()
         spin.setRange(-1e9, 1e9)
         spin.setDecimals(3)
-        spin.set_step_profile(0.05, fine=0.01, coarse=0.5)
+        spin.set_step_profile(0.05, fine=0.01, coarse=0.5, category="coord")
         spin.setMinimumWidth(82)
         return spin
 
@@ -374,7 +374,7 @@ class AnnotationsDialog(QDialog):
         spin = NoWheelDoubleSpinBox()
         spin.setRange(1e-6, 1e9)
         spin.setDecimals(3)
-        spin.set_step_profile(0.05, fine=0.01, coarse=0.5)
+        spin.set_step_profile(0.05, fine=0.01, coarse=0.5, category="coord")
         spin.setMinimumWidth(82)
         return spin
 

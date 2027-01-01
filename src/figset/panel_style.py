@@ -284,7 +284,7 @@ class StyleFramePanel(QWidget):
         self.bar_width_spin = NoWheelSpinBox()
         self.bar_width_spin.setRange(15, 100)
         self.bar_width_spin.setSuffix("%")
-        self.bar_width_spin.set_step_profile(5, fine=1, coarse=10)
+        self.bar_width_spin.set_step_profile(5, fine=1, coarse=10, category="percent")
         self.bar_width_spin.setFixedWidth(74)
         self.bar_width_spin.setToolTip("カテゴリ1枠に対する棒全体の占有幅（%）")
         self.bar_width_spin.valueChanged.connect(self._on_bar_dimensions_changed)
@@ -295,7 +295,7 @@ class StyleFramePanel(QWidget):
         self.bar_inner_gap_spin = NoWheelSpinBox()
         self.bar_inner_gap_spin.setRange(0, 80)
         self.bar_inner_gap_spin.setSuffix("%")
-        self.bar_inner_gap_spin.set_step_profile(5, fine=1, coarse=10)
+        self.bar_inner_gap_spin.set_step_profile(5, fine=1, coarse=10, category="percent")
         self.bar_inner_gap_spin.setFixedWidth(68)
         self.bar_inner_gap_spin.setToolTip(
             "集合時、同じグループ内の棒どうしの間隔（棒幅比 %）"
@@ -305,7 +305,7 @@ class StyleFramePanel(QWidget):
         self.bar_group_gap_spin = NoWheelSpinBox()
         self.bar_group_gap_spin.setRange(0, 150)
         self.bar_group_gap_spin.setSuffix("%")
-        self.bar_group_gap_spin.set_step_profile(5, fine=1, coarse=15)
+        self.bar_group_gap_spin.set_step_profile(5, fine=1, coarse=15, category="percent")
         self.bar_group_gap_spin.setFixedWidth(72)
         self.bar_group_gap_spin.setToolTip(
             "異なる系列グループ間の間隔（棒幅比 %）。系列詳細で「系列グループ」を分けると適用されます"
@@ -359,7 +359,7 @@ class StyleFramePanel(QWidget):
     def _pt_spin(default: float) -> NoWheelDoubleSpinBox:
         spin = NoWheelDoubleSpinBox()
         spin.setRange(6.0, 32.0)
-        spin.set_step_profile(0.5, fine=0.1, coarse=2.0)
+        spin.set_step_profile(0.5, fine=0.1, coarse=2.0, category="font_pt")
         spin.setDecimals(1)
         spin.setValue(default)
         spin.setMinimumWidth(72)
@@ -369,7 +369,7 @@ class StyleFramePanel(QWidget):
     def _px_spin(minimum: int, maximum: int) -> NoWheelSpinBox:
         spin = NoWheelSpinBox()
         spin.setRange(minimum, maximum)
-        spin.set_step_profile(10, fine=1, coarse=50)
+        spin.set_step_profile(10, fine=1, coarse=50, category="size_px")
         spin.setFixedWidth(74)
         return spin
 
@@ -664,7 +664,7 @@ class StyleDetailDialog(QDialog):
         self.title_size_spin = NoWheelDoubleSpinBox()
         self.title_size_spin.setRange(6.0, 36.0)
         self.title_size_spin.setDecimals(1)
-        self.title_size_spin.set_step_profile(1.0, fine=0.5, coarse=2.0)
+        self.title_size_spin.set_step_profile(1.0, fine=0.5, coarse=2.0, category="font_pt")
         self.title_size_spin.setFixedWidth(68)
         self.title_color_btn = ColorSwatchButton("#172033")
         self.title_bold_check = QCheckBox("太字")
@@ -700,7 +700,7 @@ class StyleDetailDialog(QDialog):
         self.chart_fill_alpha_spin = NoWheelSpinBox()
         self.chart_fill_alpha_spin.setRange(0, 100)
         self.chart_fill_alpha_spin.setSuffix("%")
-        self.chart_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.chart_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10, category="percent")
         self.chart_fill_alpha_spin.setFixedWidth(68)
         self.chart_fill_check.toggled.connect(self._on_area_changed)
         self.chart_fill_color_btn.color_changed.connect(
@@ -724,7 +724,7 @@ class StyleDetailDialog(QDialog):
         self.chart_border_width_spin = NoWheelDoubleSpinBox()
         self.chart_border_width_spin.setRange(0.2, 8.0)
         self.chart_border_width_spin.setDecimals(1)
-        self.chart_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.chart_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0, category="line_width_pt")
         self.chart_border_width_spin.setFixedWidth(62)
         self.chart_border_check.toggled.connect(self._on_area_changed)
         self.chart_border_color_btn.color_changed.connect(
@@ -749,7 +749,7 @@ class StyleDetailDialog(QDialog):
         self.plot_fill_alpha_spin = NoWheelSpinBox()
         self.plot_fill_alpha_spin.setRange(0, 100)
         self.plot_fill_alpha_spin.setSuffix("%")
-        self.plot_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10)
+        self.plot_fill_alpha_spin.set_step_profile(5, fine=1, coarse=10, category="percent")
         self.plot_fill_alpha_spin.setFixedWidth(68)
         self.plot_fill_check.toggled.connect(self._on_area_changed)
         self.plot_fill_color_btn.color_changed.connect(
@@ -773,7 +773,7 @@ class StyleDetailDialog(QDialog):
         self.plot_border_width_spin = NoWheelDoubleSpinBox()
         self.plot_border_width_spin.setRange(0.2, 8.0)
         self.plot_border_width_spin.setDecimals(1)
-        self.plot_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0)
+        self.plot_border_width_spin.set_step_profile(0.2, fine=0.1, coarse=1.0, category="line_width_pt")
         self.plot_border_width_spin.setFixedWidth(62)
         self.plot_border_check.toggled.connect(self._on_area_changed)
         self.plot_border_color_btn.color_changed.connect(
