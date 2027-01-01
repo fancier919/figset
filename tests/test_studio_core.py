@@ -1453,13 +1453,47 @@ def create_plugin():
                 app.processEvents()
 
     def test_ui_font_stack_prefers_biz_udgothic_not_yu_gothic(self) -> None:
-        from figset.mpl_axis_layout import _PREFERRED_FONT_FAMILIES, UI_FONT_FAMILIES
+        import logging
+        from figset.mpl_axis_layout import (
+            _IgnoreFontWeightFallbackFilter,
+            _PREFERRED_FONT_FAMILIES,
+            UI_FONT_FAMILIES,
+        )
 
         self.assertNotIn("Yu Gothic", _PREFERRED_FONT_FAMILIES)
         self.assertNotEqual(UI_FONT_FAMILIES[0], "Yu Gothic")
-        self.assertEqual(_PREFERRED_FONT_FAMILIES[0], "BIZ UDGothic")
-        if "BIZ UDGothic" in UI_FONT_FAMILIES:
+        self.assertEqual(
+            _PREFERRED_FONT_FAMILIES[:3],
+            ("Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDGothic"),
+        )
+        if "Hiragino Sans" in UI_FONT_FAMILIES:
+            self.assertEqual(UI_FONT_FAMILIES[0], "Hiragino Sans")
+        elif "BIZ UDGothic" in UI_FONT_FAMILIES:
             self.assertEqual(UI_FONT_FAMILIES[0], "BIZ UDGothic")
+
+        logger = logging.getLogger("matplotlib.font_manager")
+        filters = [f for f in logger.filters if isinstance(f, _IgnoreFontWeightFallbackFilter)]
+        self.assertEqual(len(filters), 1)
+        weight_rec = logging.LogRecord(
+            "matplotlib.font_manager",
+            logging.WARNING,
+            __file__,
+            1,
+            "findfont: Failed to find font weight normal for Hiragino Kaku Gothic ProN, now using 300.",
+            (),
+            None,
+        )
+        missing_rec = logging.LogRecord(
+            "matplotlib.font_manager",
+            logging.WARNING,
+            __file__,
+            1,
+            "findfont: Font family 'MissingFont' not found.",
+            (),
+            None,
+        )
+        self.assertFalse(filters[0].filter(weight_rec))
+        self.assertTrue(filters[0].filter(missing_rec))
 
     def test_favorite_fonts_settings_dialog_and_live_combo_update(self) -> None:
         from figset.widgets import (

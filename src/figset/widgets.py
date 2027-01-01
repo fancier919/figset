@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+from pathlib import Path
 from typing import Any, Iterable, Literal
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
@@ -997,8 +998,15 @@ def installed_font_families() -> list[str]:
     if _INSTALLED_FONTS_CACHE is None:
         from matplotlib import font_manager
 
+        names = [
+            entry.name
+            for entry in font_manager.fontManager.ttflist
+            if entry.fname and Path(entry.fname).exists()
+        ]
+        if not names:
+            names = list(font_manager.get_font_names())
         unique: dict[str, str] = {}
-        for name in font_manager.get_font_names():
+        for name in names:
             clean = str(name).strip()
             if clean and clean.lower() not in unique:
                 unique[clean.lower()] = clean

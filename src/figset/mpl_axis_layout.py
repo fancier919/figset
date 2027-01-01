@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+from pathlib import Path
 from typing import Any
 
 import matplotlib as mpl
@@ -38,18 +40,46 @@ from .mpl_formatting import (
 from .plot_geometry import resolved_plot_rect_px
 
 
+class _IgnoreFontWeightFallbackFilter(logging.Filter):
+    """Suppress noisy Matplotlib weight-fallback notices (e.g. Hiragino W3/W6, BIZ UDGothic)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "Failed to find font weight" not in record.getMessage()
+
+
+def _install_font_weight_log_filter() -> None:
+    logger = logging.getLogger("matplotlib.font_manager")
+    if not any(isinstance(f, _IgnoreFontWeightFallbackFilter) for f in logger.filters):
+        logger.addFilter(_IgnoreFontWeightFallbackFilter())
+
+
+def _existing_matplotlib_font_names() -> set[str]:
+    """Return font names backed by existing files on disk (ignoring stale cache entries)."""
+
+    existing = {
+        entry.name
+        for entry in font_manager.fontManager.ttflist
+        if entry.fname and Path(entry.fname).exists()
+    }
+    if existing:
+        return existing
+    return set(font_manager.get_font_names())
+
+
+_install_font_weight_log_filter()
+
 _PREFERRED_FONT_FAMILIES: tuple[str, ...] = (
-    "BIZ UDGothic",
-    "BIZ UDPGothic",
     "Hiragino Sans",
     "Hiragino Kaku Gothic ProN",
+    "BIZ UDGothic",
+    "BIZ UDPGothic",
     "Meiryo UI",
     "Meiryo",
     "Segoe UI Variable",
     "Segoe UI",
     "Arial",
 )
-_AVAILABLE_FONT_FAMILIES = set(font_manager.get_font_names())
+_AVAILABLE_FONT_FAMILIES = _existing_matplotlib_font_names()
 UI_FONT_FAMILIES: tuple[str, ...] = tuple(
     family
     for family in _PREFERRED_FONT_FAMILIES
