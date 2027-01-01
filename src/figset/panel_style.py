@@ -200,31 +200,29 @@ class StyleFramePanel(QWidget):
             spin.valueChanged.connect(self._on_geometry_changed)
         self.auto_pos_check.toggled.connect(self._on_auto_pos_toggled)
 
-        area_card.add_row(
-            "PlotArea",
-            ScrubLabel("W", self.plot_w_spin),
-            self.plot_w_spin,
-            ScrubLabel("H", self.plot_h_spin),
-            self.plot_h_spin,
-            label_width=64,
+        geom_wrap = QWidget()
+        geom_grid = QGridLayout(geom_wrap)
+        geom_grid.setContentsMargins(0, 0, 0, 0)
+        geom_grid.setHorizontalSpacing(6)
+        geom_grid.setVerticalSpacing(6)
+        geom_rows = (
+            ("PlotArea", "W", self.plot_w_spin, "H", self.plot_h_spin, None),
+            ("Plot余白", "L", self.plot_l_spin, "T", self.plot_t_spin, self.auto_pos_check),
+            ("Chart全体", "W", self.chart_w_spin, "H", self.chart_h_spin, None),
         )
-        area_card.add_row(
-            "Plot余白",
-            ScrubLabel("L", self.plot_l_spin),
-            self.plot_l_spin,
-            ScrubLabel("T", self.plot_t_spin),
-            self.plot_t_spin,
-            self.auto_pos_check,
-            label_width=64,
-        )
-        area_card.add_row(
-            "Chart全体",
-            ScrubLabel("W", self.chart_w_spin),
-            self.chart_w_spin,
-            ScrubLabel("H", self.chart_h_spin),
-            self.chart_h_spin,
-            label_width=64,
-        )
+        for row_idx, (row_title, k1, spin1, k2, spin2, extra) in enumerate(geom_rows):
+            rlbl = QLabel(row_title)
+            rlbl.setObjectName("fieldLabel")
+            rlbl.setFixedWidth(64)
+            geom_grid.addWidget(rlbl, row_idx, 0)
+            geom_grid.addWidget(ScrubLabel(k1, spin1), row_idx, 1, alignment=Qt.AlignmentFlag.AlignCenter)
+            geom_grid.addWidget(spin1, row_idx, 2)
+            geom_grid.addWidget(ScrubLabel(k2, spin2), row_idx, 3, alignment=Qt.AlignmentFlag.AlignCenter)
+            geom_grid.addWidget(spin2, row_idx, 4)
+            if extra is not None:
+                geom_grid.addWidget(extra, row_idx, 5)
+        geom_grid.setColumnStretch(6, 1)
+        area_card.add_widget(geom_wrap)
 
         self.fit_chart_button = QPushButton("PlotAreaに合わせてChart余白を整形")
         self.fit_chart_button.setObjectName("subtleChip")

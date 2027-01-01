@@ -70,7 +70,6 @@ _install_font_weight_log_filter()
 
 _PREFERRED_FONT_FAMILIES: tuple[str, ...] = (
     "Hiragino Sans",
-    "Hiragino Kaku Gothic ProN",
     "BIZ UDGothic",
     "BIZ UDPGothic",
     "Meiryo UI",

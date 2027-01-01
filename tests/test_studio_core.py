@@ -1461,10 +1461,11 @@ def create_plugin():
         )
 
         self.assertNotIn("Yu Gothic", _PREFERRED_FONT_FAMILIES)
+        self.assertNotIn("Hiragino Kaku Gothic ProN", _PREFERRED_FONT_FAMILIES)
         self.assertNotEqual(UI_FONT_FAMILIES[0], "Yu Gothic")
         self.assertEqual(
-            _PREFERRED_FONT_FAMILIES[:3],
-            ("Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDGothic"),
+            _PREFERRED_FONT_FAMILIES[:2],
+            ("Hiragino Sans", "BIZ UDGothic"),
         )
         if "Hiragino Sans" in UI_FONT_FAMILIES:
             self.assertEqual(UI_FONT_FAMILIES[0], "Hiragino Sans")
