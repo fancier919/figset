@@ -566,7 +566,10 @@ class FigSetStudioWindow(
         self.legend_panel = LegendExtraPanel(
             initial_dir_provider=self._active_document_dir
         )
-        self.legend_detail_dialog = LegendDetailDialog(parent=self)
+        self.legend_detail_dialog = LegendDetailDialog(
+            initial_dir_provider=self._active_document_dir,
+            parent=self,
+        )
         self.data_points_dialog = DataPointsDialog(parent=self)
         self.annotations_dialog = AnnotationsDialog(
             limits_provider=self._axis_limits_for_panel,
@@ -584,6 +587,12 @@ class FigSetStudioWindow(
         self.style_panel.recipe_delete_requested.connect(self._delete_custom_recipe)
         self.style_panel.open_category_groups_requested.connect(self._open_category_groups_dialog)
         self.style_detail_dialog.chart_edited.connect(self._on_style_detail_chart_edited)
+        self.style_detail_dialog.basic_panel.plot_lock_toggled.connect(self._on_plot_lock_toggled)
+        self.style_detail_dialog.basic_panel.fit_chart_requested.connect(self._on_fit_chart_requested)
+        self.style_detail_dialog.basic_panel.recipe_applied.connect(self._apply_named_recipe)
+        self.style_detail_dialog.basic_panel.recipe_save_requested.connect(self._save_custom_recipe)
+        self.style_detail_dialog.basic_panel.recipe_delete_requested.connect(self._delete_custom_recipe)
+        self.style_detail_dialog.basic_panel.open_category_groups_requested.connect(self._open_category_groups_dialog)
 
         self.axis_panel.chart_edited.connect(self._on_axis_panel_chart_edited)
         self.axis_panel.axis_selected.connect(self._on_axis_panel_axis_selected)
@@ -595,8 +604,14 @@ class FigSetStudioWindow(
         self.series_panel.series_selected.connect(self._on_series_panel_selected)
         self.series_detail_dialog.chart_edited.connect(self._on_series_detail_chart_edited)
         self.series_detail_dialog.series_selected.connect(self._on_series_detail_selected)
+        self.series_detail_dialog.series_visibility_changed.connect(self._on_series_visibility_changed)
         self.legend_panel.chart_edited.connect(self._on_legend_panel_chart_edited)
         self.legend_detail_dialog.chart_edited.connect(self._on_legend_detail_chart_edited)
+        self.legend_detail_dialog.basic_panel.state_selected.connect(self._switch_active_state)
+        self.legend_detail_dialog.basic_panel.save_state_requested.connect(self._save_state_to_current_file)
+        self.legend_detail_dialog.basic_panel.state_gallery_requested.connect(self.open_state_gallery_dialog)
+        self.legend_detail_dialog.basic_panel.toast_requested.connect(self._show_toast)
+        self.legend_detail_dialog.basic_panel.data_points_requested.connect(self.open_data_points_dialog)
         self.legend_panel.state_selected.connect(self._switch_active_state)
         self.legend_panel.save_state_requested.connect(self._save_state_to_current_file)
         self.legend_panel.state_gallery_requested.connect(self.open_state_gallery_dialog)
@@ -1014,6 +1029,7 @@ class FigSetStudioWindow(
         rect = self._active_resolved_plot_rect()
         if rect is not None:
             self.style_panel.sync_resolved_plot_offset(rect[0], rect[1])
+            self.style_detail_dialog.sync_resolved_plot_offset(rect[0], rect[1])
         self._update_geometry_readout()
 
     def _schedule_redraw(self) -> None:
@@ -1079,11 +1095,15 @@ class FigSetStudioWindow(
         chart = doc.chart if doc is not None else None
         visible = doc.visible_series if doc is not None else set()
         self.style_panel.populate(chart, resolved_rect=self._active_resolved_plot_rect())
-        self.style_detail_dialog.populate(chart)
+        self.style_detail_dialog.populate(chart, resolved_rect=self._active_resolved_plot_rect())
         self.axis_panel.populate(chart)
         self.axis_detail_dialog.populate(chart, self.axis_panel.current_axis_key())
         self.series_panel.populate(chart, visible)
-        self.series_detail_dialog.populate(chart, self.series_panel.current_series_key())
+        self.series_detail_dialog.populate(
+            chart,
+            self.series_panel.current_series_key(),
+            visible_series=visible,
+        )
         self.legend_panel.populate(chart)
         self.legend_detail_dialog.populate(chart)
         if self.data_points_dialog.isVisible():
@@ -1113,6 +1133,7 @@ class FigSetStudioWindow(
                 self.top_state_combo.setEnabled(False)
                 self.top_state_gallery_btn.setEnabled(False)
                 self.legend_panel.set_states([], "")
+                self.legend_detail_dialog.set_states([], "")
                 return
             keys = state_keys_in_order(doc.payload)
             if not keys:
@@ -1126,6 +1147,7 @@ class FigSetStudioWindow(
             self.top_state_combo.setEnabled(len(keys) > 1)
             self.top_state_gallery_btn.setEnabled(True)
             self.legend_panel.set_states(items, doc.source_key)
+            self.legend_detail_dialog.set_states(items, doc.source_key)
         finally:
             self._syncing_chrome = False
 

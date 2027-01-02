@@ -6,6 +6,7 @@ from typing import Any
 
 from matplotlib import font_manager
 from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -94,11 +95,12 @@ class StyleFramePanel(QWidget):
     recipe_delete_requested = Signal(str)
     open_category_groups_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, embedded: bool = False) -> None:
         super().__init__(parent)
         self._chart: ChartModel | None = None
         self._syncing = False
         self._recipes: list[dict[str, Any]] = []
+        self._embedded = embedded
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -375,7 +377,8 @@ class StyleFramePanel(QWidget):
         recipe_card.add_widget(btn_row)
         root.addWidget(recipe_card)
 
-        root.addStretch(1)
+        if not self._embedded:
+            root.addStretch(1)
 
     @staticmethod
     def _pt_spin(default: float) -> NoWheelDoubleSpinBox:
@@ -684,10 +687,16 @@ class StyleDetailDialog(QDialog):
         self._positioned_once = False
         self._chart: ChartModel | None = None
         self._syncing = False
+        self._view_mode = "detail"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
+
+        self.view_mode_seg = SegmentedControl([("detail", "詳細のみ"), ("all", "全設定")])
+        self.view_mode_seg.set_current("detail")
+        self.view_mode_seg.changed.connect(self.set_view_mode)
+        root.addWidget(self.view_mode_seg)
 
         scroll = QScrollArea()
         scroll.setObjectName("inspectorScroll")
@@ -699,6 +708,11 @@ class StyleDetailDialog(QDialog):
         body_layout.setSpacing(8)
         scroll.setWidget(body)
         root.addWidget(scroll, stretch=1)
+
+        self.basic_panel = StyleFramePanel(embedded=True)
+        self.basic_panel.setVisible(False)
+        self.basic_panel.chart_edited.connect(self._on_basic_panel_edited)
+        body_layout.addWidget(self.basic_panel)
 
         # Card 1: Chart Title Details
         title_card = SectionCard("グラフタイトル詳細")
@@ -844,9 +858,52 @@ class StyleDetailDialog(QDialog):
         footer.addWidget(self.close_btn)
         root.addLayout(footer)
 
-    def populate(self, chart: ChartModel | None) -> None:
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def current_view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str) -> None:
+        normalized = "all" if mode == "all" else "detail"
+        self._view_mode = normalized
+        self.view_mode_seg.set_current(normalized)
+        self.basic_panel.setVisible(normalized == "all")
+
+    def set_recipes(self, recipes: list[dict[str, Any]], selected_name: str | None = None) -> None:
+        self.basic_panel.set_recipes(recipes, selected_name)
+
+    def set_plot_locked(self, locked: bool) -> None:
+        self.basic_panel.set_plot_locked(locked)
+
+    def sync_resolved_plot_offset(self, left_px: int, top_px: int) -> None:
+        self.basic_panel.sync_resolved_plot_offset(left_px, top_px)
+
+    def sync_bar_placement_enabled(self, chart: ChartModel | None) -> None:
+        self.basic_panel.sync_bar_placement_enabled(chart)
+
+    def _on_basic_panel_edited(self, description: str) -> None:
+        self.chart_edited.emit(description)
+
+    def populate(
+        self,
+        chart: ChartModel | None,
+        *,
+        resolved_rect: tuple[int, int, int, int] | None = None,
+    ) -> None:
         self._chart = chart
         self.setEnabled(chart is not None)
+        self.basic_panel.populate(chart, resolved_rect=resolved_rect)
         if chart is None:
             return
         self._syncing = True

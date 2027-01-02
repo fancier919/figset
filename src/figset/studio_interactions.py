@@ -28,10 +28,14 @@ class _StudioInteractionMixin:
         self._on_chart_edited(description)
         doc = self.active_document()
         if doc is not None and self.style_detail_dialog.isVisible():
-            self.style_detail_dialog.populate(doc.chart)
+            self.style_detail_dialog.populate(
+                doc.chart, resolved_rect=self._active_resolved_plot_rect()
+            )
         if doc is not None and self.series_detail_dialog.isVisible():
             self.series_detail_dialog.populate(
-                doc.chart, self.series_panel.current_series_key()
+                doc.chart,
+                self.series_panel.current_series_key(),
+                visible_series=doc.visible_series,
             )
 
     def _on_style_detail_chart_edited(self, description: str) -> None:
@@ -44,7 +48,10 @@ class _StudioInteractionMixin:
 
     def open_style_detail_dialog(self) -> None:
         doc = self.active_document()
-        self.style_detail_dialog.populate(doc.chart if doc is not None else None)
+        self.style_detail_dialog.populate(
+            doc.chart if doc is not None else None,
+            resolved_rect=self._active_resolved_plot_rect(),
+        )
         self.style_detail_dialog.present_near(self)
 
     def _on_axis_panel_chart_edited(self, description: str) -> None:
@@ -78,8 +85,11 @@ class _StudioInteractionMixin:
         doc = self.active_document()
         if doc is not None:
             self.style_panel.sync_bar_placement_enabled(doc.chart)
+            self.style_detail_dialog.sync_bar_placement_enabled(doc.chart)
             self.series_detail_dialog.populate(
-                doc.chart, self.series_panel.current_series_key()
+                doc.chart,
+                self.series_panel.current_series_key(),
+                visible_series=doc.visible_series,
             )
 
     def _on_series_detail_chart_edited(self, description: str) -> None:
@@ -87,6 +97,7 @@ class _StudioInteractionMixin:
         doc = self.active_document()
         if doc is not None:
             self.style_panel.sync_bar_placement_enabled(doc.chart)
+            self.style_detail_dialog.sync_bar_placement_enabled(doc.chart)
             self.series_panel.populate(doc.chart, doc.visible_series)
 
     def _on_series_panel_selected(self, series_key: str) -> None:
@@ -101,7 +112,9 @@ class _StudioInteractionMixin:
         if target_key:
             self.series_panel.select_series(target_key)
         self.series_detail_dialog.populate(
-            doc.chart if doc is not None else None, target_key
+            doc.chart if doc is not None else None,
+            target_key,
+            visible_series=doc.visible_series if doc is not None else None,
         )
         self.series_detail_dialog.present_near(self)
 
@@ -118,7 +131,9 @@ class _StudioInteractionMixin:
             self.legend_panel.populate(doc.chart)
             self.series_panel.populate(doc.chart, doc.visible_series)
             self.series_detail_dialog.populate(
-                doc.chart, self.series_panel.current_series_key()
+                doc.chart,
+                self.series_panel.current_series_key(),
+                visible_series=doc.visible_series,
             )
 
     def open_legend_detail_dialog(self, mode: str = "legend") -> None:
@@ -311,6 +326,15 @@ class _StudioInteractionMixin:
             return
         doc.visible_series = set(visible)
         self._record_edit(doc, sync_panels=False)
+        sender = self.sender()
+        if sender is not self.series_panel:
+            self.series_panel.populate(doc.chart, doc.visible_series)
+        if sender is not self.series_detail_dialog:
+            self.series_detail_dialog.populate(
+                doc.chart,
+                self.series_panel.current_series_key(),
+                visible_series=doc.visible_series,
+            )
 
     def _on_canvas_selection_changed(
         self,
@@ -337,6 +361,7 @@ class _StudioInteractionMixin:
             self._switch_inspector_tab("legend")
             if target_key:
                 self.legend_panel.select_external_shape(target_key)
+                self.legend_detail_dialog.select_external_shape(target_key)
         elif target_type in {"annotation", "annotation_xy", "annotation_cp"}:
             base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
             if self.annotations_dialog.isVisible() and base_key:
@@ -708,6 +733,7 @@ class _StudioInteractionMixin:
     ) -> None:
         if target_type == "external_shape":
             self.legend_panel.sync_external_shape_position(target_key, left, top)
+            self.legend_detail_dialog.sync_external_shape_position(target_key, left, top)
         elif target_type == "legend":
             self.legend_detail_dialog.sync_legend_position(left, top)
         elif target_type == "legend_table":

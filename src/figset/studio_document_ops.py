@@ -359,6 +359,7 @@ class _StudioDocumentOpsMixin:
         save_act.triggered.connect(self.style_panel._on_save_recipe)
         self.top_recipe_menu.addAction(save_act)
         self.style_panel.set_recipes(recipes, target)
+        self.style_detail_dialog.set_recipes(recipes, target)
 
     def _apply_named_recipe(self, name: str, include_plot_area: bool) -> None:
         doc = self.active_document()
@@ -463,6 +464,7 @@ class _StudioDocumentOpsMixin:
         try:
             self.act_plot_lock.setChecked(self._plot_locked)
             self.style_panel.set_plot_locked(self._plot_locked)
+            self.style_detail_dialog.set_plot_locked(self._plot_locked)
         finally:
             self._syncing_chrome = False
 

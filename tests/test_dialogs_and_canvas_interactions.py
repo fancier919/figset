@@ -1555,6 +1555,119 @@ class TestDialogsAndCanvasInteractions(unittest.TestCase):
                 app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
 
+    def test_detail_dialogs_two_mode_all_settings_sync_and_persistence(self) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        app = ensure_qapp()
+        sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                window._refresh_all_ui()
+                window._flush_pending_redraw()
+
+                detail_dialogs = (
+                    window.style_detail_dialog,
+                    window.axis_detail_dialog,
+                    window.series_detail_dialog,
+                    window.legend_detail_dialog,
+                )
+                for fdlg in detail_dialogs:
+                    self.assertEqual(fdlg.current_view_mode(), "detail")
+                    self.assertFalse(fdlg.basic_panel.isVisible())
+                    for btn in fdlg.findChildren(QPushButton):
+                        self.assertFalse(btn.autoDefault())
+                        self.assertFalse(btn.isDefault())
+
+                # 1. StyleDetailDialog: all mode edit syncs model & sidebar, persists across hide/reopen
+                sd = window.style_detail_dialog
+                window.open_style_detail_dialog()
+                sd.set_view_mode("all")
+                app.processEvents()
+                self.assertTrue(sd.basic_panel.isVisible())
+                sd.basic_panel.title_edit.setText("Synced Title")
+                sd.basic_panel.title_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertEqual(doc.chart.title, "Synced Title")
+                self.assertEqual(window.style_panel.title_edit.text(), "Synced Title")
+                sd.hide()
+                window.open_style_detail_dialog()
+                self.assertEqual(sd.current_view_mode(), "all")
+                self.assertTrue(sd.basic_panel.isVisible())
+
+                # 2. AxisDetailDialog: axis_seg hidden in embedded basic_panel, edit syncs & persists
+                ad = window.axis_detail_dialog
+                window.open_axis_detail_dialog("y_primary")
+                ad.set_view_mode("all")
+                app.processEvents()
+                self.assertTrue(ad.basic_panel.isVisible())
+                self.assertFalse(ad.basic_panel.axis_seg.isVisible())
+                ad.basic_panel.axis_label_edit.setText("Synced Y")
+                ad.basic_panel.axis_label_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertEqual(doc.chart.y_axis.label, "Synced Y")
+                self.assertEqual(window.axis_panel.axis_label_edit.text(), "Synced Y")
+                ad.hide()
+                window.open_axis_detail_dialog("y_primary")
+                self.assertEqual(ad.current_view_mode(), "all")
+                self.assertTrue(ad.basic_panel.isVisible())
+
+                # 3. SeriesDetailDialog: name edit & visibility toggle sync & persist
+                srd = window.series_detail_dialog
+                first_key = doc.chart.series[0].key
+                window.open_series_detail_dialog(first_key)
+                srd.set_view_mode("all")
+                app.processEvents()
+                self.assertTrue(srd.basic_panel.isVisible())
+                srd.basic_panel.name_edit.setText("Synced Series")
+                srd.basic_panel.name_edit.editingFinished.emit()
+                app.processEvents()
+                self.assertEqual(doc.chart.series[0].name, "Synced Series")
+                self.assertEqual(window.series_panel.name_edit.text(), "Synced Series")
+                item0 = srd.basic_panel.series_list.item(0)
+                assert item0 is not None
+                item0.setCheckState(Qt.CheckState.Unchecked)
+                app.processEvents()
+                self.assertNotIn(first_key, doc.visible_series)
+                self.assertEqual(
+                    window.series_panel.series_list.item(0).checkState(),
+                    Qt.CheckState.Unchecked,
+                )
+                srd.hide()
+                window.open_series_detail_dialog(first_key)
+                self.assertEqual(srd.current_view_mode(), "all")
+                self.assertTrue(srd.basic_panel.isVisible())
+
+                # 4. LegendDetailDialog: view_mode_seg only visible in 'legend' mode, persists across mode switch & reopen
+                ld = window.legend_detail_dialog
+                window.open_legend_detail_dialog("legend")
+                self.assertTrue(ld.view_mode_seg.isVisible())
+                ld.set_view_mode("all")
+                app.processEvents()
+                self.assertTrue(ld.basic_panel.isVisible())
+                prev_vis = bool(doc.chart.legend_visible)
+                ld.basic_panel.legend_vis_check.setChecked(not prev_vis)
+                app.processEvents()
+                self.assertEqual(doc.chart.legend_visible, not prev_vis)
+                self.assertEqual(window.legend_panel.legend_vis_check.isChecked(), not prev_vis)
+                ld.set_mode("table")
+                app.processEvents()
+                self.assertFalse(ld.view_mode_seg.isVisible())
+                ld.hide()
+                window.open_legend_detail_dialog("legend")
+                app.processEvents()
+                self.assertTrue(ld.view_mode_seg.isVisible())
+                self.assertEqual(ld.current_view_mode(), "all")
+                self.assertTrue(ld.basic_panel.isVisible())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

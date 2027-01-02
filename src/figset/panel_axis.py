@@ -6,6 +6,7 @@ import math
 from typing import Callable
 
 from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -138,6 +139,8 @@ class AxisPanel(QWidget):
         limits_provider: Callable[[str], tuple[float, float] | None] | None = None,
         intervals_provider: Callable[[str], tuple[float | None, float | None] | None] | None = None,
         parent: QWidget | None = None,
+        *,
+        embedded: bool = False,
     ) -> None:
         super().__init__(parent)
         self._chart: ChartModel | None = None
@@ -145,13 +148,14 @@ class AxisPanel(QWidget):
         self._syncing = False
         self._limits_provider = limits_provider
         self._intervals_provider = intervals_provider
+        self._embedded = embedded
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         # Fixed top Axis Switcher
-        switcher_card = SectionCard("対象軸")
+        switcher_card = SectionCard("表示要素" if self._embedded else "対象軸")
         self.axis_seg = SegmentedControl(
             [
                 ("x_primary", "主 X"),
@@ -162,6 +166,8 @@ class AxisPanel(QWidget):
         )
         self.axis_seg.set_current(self._axis_key)
         self.axis_seg.changed.connect(self._on_axis_switched)
+        if self._embedded:
+            self.axis_seg.setVisible(False)
         switcher_card.add_widget(self.axis_seg)
 
         vis_row = QWidget()
@@ -439,7 +445,8 @@ class AxisPanel(QWidget):
         style_card.add_widget(self.copy_axis_style_btn)
         root.addWidget(style_card)
 
-        root.addStretch(1)
+        if not self._embedded:
+            root.addStretch(1)
 
     def current_axis_key(self) -> str:
         return self._axis_key
@@ -460,8 +467,10 @@ class AxisPanel(QWidget):
             return None
         return self._chart.axis_settings(self._axis_key)
 
-    def populate(self, chart: ChartModel | None) -> None:
+    def populate(self, chart: ChartModel | None, axis_key: str | None = None) -> None:
         self._chart = chart
+        if axis_key is not None:
+            self._axis_key = axis_key
         self.setEnabled(chart is not None)
         if chart is None:
             return
@@ -924,6 +933,7 @@ class AxisDetailDialog(QDialog):
         self._chart: ChartModel | None = None
         self._axis_key = "y_primary"
         self._syncing = False
+        self._view_mode = "detail"
         self._intervals_provider = intervals_provider
         self._ticks_provider = ticks_provider
         self._limits_provider = limits_provider
@@ -931,6 +941,11 @@ class AxisDetailDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
+
+        self.view_mode_seg = SegmentedControl([("detail", "詳細のみ"), ("all", "全設定")])
+        self.view_mode_seg.set_current("detail")
+        self.view_mode_seg.changed.connect(self.set_view_mode)
+        root.addWidget(self.view_mode_seg)
 
         self.axis_seg = SegmentedControl(
             [
@@ -954,6 +969,15 @@ class AxisDetailDialog(QDialog):
         body_layout.setSpacing(8)
         scroll.setWidget(body)
         root.addWidget(scroll, stretch=1)
+
+        self.basic_panel = AxisPanel(
+            limits_provider=limits_provider,
+            intervals_provider=intervals_provider,
+            embedded=True,
+        )
+        self.basic_panel.setVisible(False)
+        self.basic_panel.chart_edited.connect(self._on_basic_panel_edited)
+        body_layout.addWidget(self.basic_panel)
 
         # Card 1: Distances & Minor interval
         dist_card = SectionCard("距離・副目盛")
@@ -1218,6 +1242,33 @@ class AxisDetailDialog(QDialog):
         footer.addWidget(self.close_btn)
         root.addLayout(footer)
 
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def current_view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str) -> None:
+        normalized = "all" if mode == "all" else "detail"
+        self._view_mode = normalized
+        self.view_mode_seg.set_current(normalized)
+        self.basic_panel.setVisible(normalized == "all")
+
+    def _on_basic_panel_edited(self, description: str) -> None:
+        if self._chart is not None:
+            self._populate_detail_controls(self._chart)
+        self.chart_edited.emit(description)
+
     def current_axis_key(self) -> str:
         return self._axis_key
 
@@ -1243,8 +1294,15 @@ class AxisDetailDialog(QDialog):
             self._axis_key = axis_key
         self.setEnabled(chart is not None)
         if chart is None:
+            self.basic_panel.populate(None)
             self.refresh_resolved_auto_values()
             return
+        if chart.axis_settings(self._axis_key) is None:
+            self._axis_key = "y_primary"
+        self.basic_panel.populate(chart, self._axis_key)
+        self._populate_detail_controls(chart)
+
+    def _populate_detail_controls(self, chart: ChartModel) -> None:
         if chart.axis_settings(self._axis_key) is None:
             self._axis_key = "y_primary"
         axis = chart.axis_settings(self._axis_key)
@@ -1400,6 +1458,7 @@ class AxisDetailDialog(QDialog):
         self.chart_edited.emit("目盛表示ラベルをリセット")
 
     def refresh_resolved_auto_values(self) -> None:
+        self.basic_panel.refresh_resolved_auto_values()
         if self._chart is None:
             self.minor_unit_edit.set_auto_value(None)
             self.date_start_edit.setPlaceholderText("自動")
@@ -1572,6 +1631,7 @@ class AxisDetailDialog(QDialog):
         axis.minor_grid_color = self.minor_grid_color_btn.color()
         axis.minor_grid_style = str(self.minor_grid_style_combo.currentData() or "solid")  # type: ignore[assignment]
         axis.minor_grid_width = float(self.minor_grid_width_spin.value())
+        self.basic_panel.populate(self._chart, self._axis_key)
         self.chart_edited.emit("グリッド詳細を変更")
 
     def _on_detail_style_changed(self) -> None:
@@ -1600,4 +1660,5 @@ class AxisDetailDialog(QDialog):
             target = self._chart.axis_settings(key)
             if target is not None:
                 target.copy_style_from(source)
+        self.basic_panel.populate(self._chart, self._axis_key)
         self.chart_edited.emit("軸スタイルを他の軸へコピー")

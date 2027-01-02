@@ -6,7 +6,7 @@ import math
 import re
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon
+from PySide6.QtGui import QBrush, QColor, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -147,12 +147,13 @@ class SeriesPanel(QWidget):
     series_visibility_changed = Signal(set)
     series_selected = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, embedded: bool = False) -> None:
         super().__init__(parent)
         self._chart: ChartModel | None = None
         self._visible_series: set[str] = set()
         self._selected_key: str | None = None
         self._syncing = False
+        self._embedded = embedded
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -334,7 +335,8 @@ class SeriesPanel(QWidget):
         batch_card.add_widget(self.auto_cycle_btn)
         root.addWidget(batch_card)
 
-        root.addStretch(1)
+        if not self._embedded:
+            root.addStretch(1)
 
     def current_series_key(self) -> str | None:
         return self._selected_key
@@ -355,10 +357,13 @@ class SeriesPanel(QWidget):
         self,
         chart: ChartModel | None,
         visible_series: set[str] | None = None,
+        series_key: str | None = None,
     ) -> None:
         self._chart = chart
         if visible_series is not None:
             self._visible_series = set(visible_series)
+        if series_key is not None:
+            self._selected_key = series_key
         self.setEnabled(chart is not None)
         if chart is None:
             self._selected_key = None
@@ -769,6 +774,7 @@ class SeriesDetailDialog(QDialog):
 
     chart_edited = Signal(str)
     series_selected = Signal(str)
+    series_visibility_changed = Signal(set)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -779,12 +785,19 @@ class SeriesDetailDialog(QDialog):
         self._positioned_once = False
         self._chart: ChartModel | None = None
         self._selected_key: str | None = None
+        self._visible_series: set[str] | None = None
         self._error_axis: str = "y"
         self._syncing = False
+        self._view_mode = "detail"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
+
+        self.view_mode_seg = SegmentedControl([("detail", "詳細のみ"), ("all", "全設定")])
+        self.view_mode_seg.set_current("detail")
+        self.view_mode_seg.changed.connect(self.set_view_mode)
+        root.addWidget(self.view_mode_seg)
 
         # Top series selector
         self.series_combo = NoWheelComboBox()
@@ -801,6 +814,13 @@ class SeriesDetailDialog(QDialog):
         body_layout.setSpacing(8)
         scroll.setWidget(body)
         root.addWidget(scroll, stretch=1)
+
+        self.basic_panel = SeriesPanel(embedded=True)
+        self.basic_panel.setVisible(False)
+        self.basic_panel.chart_edited.connect(self._on_basic_panel_edited)
+        self.basic_panel.series_selected.connect(self._on_basic_series_selected)
+        self.basic_panel.series_visibility_changed.connect(self._on_basic_visibility_changed)
+        body_layout.addWidget(self.basic_panel)
 
         # Card 1: Drawing order, opacity, marker edge width
         order_card = SectionCard("描画順・透過・マーカー枠")
@@ -1103,12 +1123,49 @@ class SeriesDetailDialog(QDialog):
         footer.addWidget(self.close_btn)
         root.addLayout(footer)
 
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def current_view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str) -> None:
+        normalized = "all" if mode == "all" else "detail"
+        self._view_mode = normalized
+        self.view_mode_seg.set_current(normalized)
+        self.basic_panel.setVisible(normalized == "all")
+
+    def _on_basic_panel_edited(self, description: str) -> None:
+        if self._chart is not None:
+            self._populate_detail_controls(self._chart)
+        self.chart_edited.emit(description)
+
+    def _on_basic_series_selected(self, series_key: str) -> None:
+        self._selected_key = series_key
+        if self._chart is not None:
+            self._populate_detail_controls(self._chart)
+        self.series_selected.emit(series_key)
+
+    def _on_basic_visibility_changed(self, visible: set) -> None:
+        self._visible_series = set(visible)
+        self.series_visibility_changed.emit(set(visible))
+
     def current_series_key(self) -> str | None:
         return self._selected_key
 
     def select_series(self, series_key: str) -> None:
         self._selected_key = series_key
-        self.populate(self._chart, series_key)
+        self.populate(self._chart, series_key, visible_series=self._visible_series)
 
     def _selected_series(self) -> SeriesData | None:
         if self._chart is None or not self._chart.series:
@@ -1122,12 +1179,20 @@ class SeriesDetailDialog(QDialog):
         self,
         chart: ChartModel | None,
         series_key: str | None = None,
+        visible_series: set[str] | None = None,
     ) -> None:
         self._chart = chart
         if series_key is not None:
             self._selected_key = series_key
+        if visible_series is not None:
+            self._visible_series = set(visible_series)
         has_series = chart is not None and bool(chart.series)
         self.setEnabled(has_series)
+        self._populate_detail_controls(chart)
+        self.basic_panel.populate(chart, self._visible_series, self._selected_key)
+
+    def _populate_detail_controls(self, chart: ChartModel | None) -> None:
+        has_series = chart is not None and bool(chart.series)
         self._syncing = True
         self.setUpdatesEnabled(False)
         try:

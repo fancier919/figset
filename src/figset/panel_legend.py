@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPoint, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QKeyEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -103,12 +103,15 @@ class LegendExtraPanel(QWidget):
         self,
         initial_dir_provider: Callable[[], Path] | None = None,
         parent: QWidget | None = None,
+        *,
+        embedded: bool = False,
     ) -> None:
         super().__init__(parent)
         self._chart: ChartModel | None = None
         self._syncing = False
         self._initial_dir_provider = initial_dir_provider
         self._selected_shape_key: str | None = None
+        self._embedded = embedded
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -302,7 +305,8 @@ class LegendExtraPanel(QWidget):
         data_card.add_widget(self.open_data_points_btn)
         root.addWidget(data_card)
 
-        root.addStretch(1)
+        if not self._embedded:
+            root.addStretch(1)
 
     def set_states(
         self,
@@ -742,7 +746,11 @@ class LegendDetailDialog(QDialog):
 
     chart_edited = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        initial_dir_provider: Callable[[], Path] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("凡例の詳細・マトリクス凡例表")
         configure_floating_dialog(self)
@@ -752,16 +760,23 @@ class LegendDetailDialog(QDialog):
         self._chart: ChartModel | None = None
         self._syncing = False
         self._selected_cell_index = 0
+        self._view_mode = "detail"
+        self._initial_dir_provider = initial_dir_provider
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
         self.mode_seg = SegmentedControl(
-            [("legend", "通常凡例の詳細"), ("table", "マトリクス凡例表")]
+            [("legend", "通常凡例"), ("table", "マトリクス凡例表")]
         )
         self.mode_seg.changed.connect(self.set_mode)
         root.addWidget(self.mode_seg)
+
+        self.view_mode_seg = SegmentedControl([("detail", "詳細のみ"), ("all", "全設定")])
+        self.view_mode_seg.set_current("detail")
+        self.view_mode_seg.changed.connect(self.set_view_mode)
+        root.addWidget(self.view_mode_seg)
 
         self.mode_stack = QStackedWidget()
         self.mode_stack.addWidget(_wrap_in_scroll(self._build_legend_page()))
@@ -777,11 +792,32 @@ class LegendDetailDialog(QDialog):
         footer.addWidget(self.close_btn)
         root.addLayout(footer)
 
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _build_legend_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
+
+        self.basic_panel = LegendExtraPanel(
+            initial_dir_provider=self._initial_dir_provider,
+            embedded=True,
+        )
+        self.basic_panel.setVisible(False)
+        self.basic_panel.chart_edited.connect(self._on_basic_panel_edited)
+        layout.addWidget(self.basic_panel)
 
         # Card 1: Appearance & manual coordinates
         look_card = SectionCard("外観・座標")
@@ -1088,6 +1124,15 @@ class LegendDetailDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    def current_view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str) -> None:
+        normalized = "all" if mode == "all" else "detail"
+        self._view_mode = normalized
+        self.view_mode_seg.set_current(normalized)
+        self.basic_panel.setVisible(normalized == "all")
+
     def current_mode(self) -> str:
         return "table" if self.mode_stack.currentIndex() == 1 else "legend"
 
@@ -1095,6 +1140,25 @@ class LegendDetailDialog(QDialog):
         normalized = "table" if mode == "table" else "legend"
         self.mode_seg.set_current(normalized)
         self.mode_stack.setCurrentIndex(1 if normalized == "table" else 0)
+        self.view_mode_seg.setVisible(normalized == "legend")
+
+    def set_states(
+        self,
+        state_items: list[tuple[str, str]] | list[str],
+        current_key: str,
+    ) -> None:
+        self.basic_panel.set_states(state_items, current_key)
+
+    def select_external_shape(self, key: str) -> None:
+        self.basic_panel.select_external_shape(key)
+
+    def sync_external_shape_position(self, key: str, left: float, top: float) -> None:
+        self.basic_panel.sync_external_shape_position(key, left, top)
+
+    def _on_basic_panel_edited(self, description: str) -> None:
+        if self._chart is not None:
+            self._populate_detail_controls(self._chart)
+        self.chart_edited.emit(description)
 
     def _ordered_visible_series(self, chart: ChartModel) -> list[SeriesData]:
         items = [
@@ -1108,8 +1172,12 @@ class LegendDetailDialog(QDialog):
     def populate(self, chart: ChartModel | None) -> None:
         self._chart = chart
         self.setEnabled(chart is not None)
+        self.basic_panel.populate(chart)
         if chart is None:
             return
+        self._populate_detail_controls(chart)
+
+    def _populate_detail_controls(self, chart: ChartModel) -> None:
         self._syncing = True
         self.setUpdatesEnabled(False)
         try:
