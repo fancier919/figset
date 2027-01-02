@@ -818,7 +818,7 @@ class ChartCanvas(
         """Render the current figure to PNG bytes with an exact logical size."""
 
         logical_dpi = 100
-        render_scale = max(1.0, min(2.0, float(scale)))
+        render_scale = max(1.0, min(4.0, float(scale)))
         output_dpi = max(100, int(round(logical_dpi * render_scale)))
         self._apply_chart_font(self._chart_model)
         buffer = io.BytesIO()
@@ -831,6 +831,35 @@ class ChartCanvas(
                 buffer,
                 format="png",
                 dpi=output_dpi,
+                facecolor=(
+                    "none"
+                    if transparent_background
+                    else self.figure.get_facecolor()
+                ),
+                transparent=transparent_background,
+            )
+        return buffer.getvalue()
+
+    def export_pdf_bytes(
+        self,
+        width_px: int,
+        height_px: int,
+        transparent_background: bool = False,
+    ) -> bytes:
+        """Render the current figure to vector PDF bytes with an exact logical size."""
+
+        dpi = 100
+        self._apply_chart_font(self._chart_model)
+        buffer = io.BytesIO()
+        with (
+            self._temporary_export_figure_size(width_px, height_px, dpi),
+            self._temporary_export_background(transparent_background),
+            self._temporary_preview_overlay_visibility(),
+        ):
+            self.figure.savefig(
+                buffer,
+                format="pdf",
+                dpi=dpi,
                 facecolor=(
                     "none"
                     if transparent_background

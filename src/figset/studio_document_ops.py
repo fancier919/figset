@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from copy import deepcopy
 from dataclasses import (
     dataclass,
@@ -54,6 +55,7 @@ from .style_recipes import (
     fit_chart_area_to_plot,
     save_user_config,
 )
+from .clipboard_export import copy_chart_to_clipboard
 from .widgets import set_favorite_fonts, set_spinbox_settings
 
 
@@ -558,15 +560,20 @@ class _StudioDocumentOpsMixin:
             self._pending_redraw_timer.stop()
             self._redraw_active_canvas()
         self.canvas.clear_selection()
-        svg_text = self.canvas.export_svg_text(
-            doc.chart.sizes.chart_width_px,
-            doc.chart.sizes.chart_height_px,
+        width_px = doc.chart.sizes.chart_width_px
+        height_px = doc.chart.sizes.chart_height_px
+        svg_text = self.canvas.export_svg_text(width_px, height_px)
+        pdf_bytes: bytes | None = None
+        png_bytes: bytes | None = None
+        if sys.platform == "darwin":
+            pdf_bytes = self.canvas.export_pdf_bytes(width_px, height_px)
+            png_bytes = self.canvas.render_png_bytes(width_px, height_px, scale=3.0)
+        _mode, toast_msg = copy_chart_to_clipboard(
+            svg_text,
+            pdf_bytes=pdf_bytes,
+            png_bytes=png_bytes,
         )
-        mime = QMimeData()
-        mime.setData("image/svg+xml", QByteArray(svg_text.encode("utf-8")))
-        mime.setText(svg_text)
-        QApplication.clipboard().setMimeData(mime)
-        self._show_toast("SVGをクリップボードにコピーしました")
+        self._show_toast(toast_msg)
 
     def _export_image_dialog(self) -> None:
         doc = self.active_document()

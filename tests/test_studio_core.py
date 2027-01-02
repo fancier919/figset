@@ -1569,6 +1569,107 @@ def create_plugin():
             finally:
                 set_favorite_fonts(None)
 
+    def test_clipboard_export_windows_and_macos_paths(self) -> None:
+        import sys
+        import types
+        from unittest.mock import patch
+
+        from figset.clipboard_export import copy_chart_to_clipboard
+
+        app = ensure_qapp()
+        sample = sorted((ROOT / "tests" / "data").glob("*.json"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            window = FigSetStudioWindow(config_path=Path(tmp) / "config.json")
+            try:
+                window.open_files([sample])
+                doc = window.active_document()
+                assert doc is not None
+                svg_text = window.canvas.export_svg_text(200, 150)
+                pdf_bytes = window.canvas.export_pdf_bytes(200, 150)
+                png_bytes = window.canvas.render_png_bytes(200, 150, scale=3.0)
+                self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+                self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+
+                # Windows/Linux path: Qt clipboard receives image/svg+xml and text
+                mode_win, _msg_win = copy_chart_to_clipboard(
+                    svg_text,
+                    pdf_bytes=pdf_bytes,
+                    png_bytes=png_bytes,
+                    platform="win32",
+                )
+                self.assertEqual(mode_win, "svg_qt")
+                mime_win = QApplication.clipboard().mimeData()
+                self.assertTrue(mime_win.hasFormat("image/svg+xml"))
+                self.assertTrue(mime_win.hasText())
+
+                # macOS path with AppKit (pyobjc-framework-Cocoa): writes PDF/SVG/PNG UTIs
+                recorded: dict[str, object] = {"cleared": False, "declared": None, "data": {}}
+
+                class FakeNSData:
+                    @staticmethod
+                    def dataWithBytes_length_(raw: bytes, length: int) -> bytes:
+                        assert length == len(raw)
+                        return raw
+
+                class FakePasteboard:
+                    def clearContents(self) -> None:
+                        recorded["cleared"] = True
+
+                    def declareTypes_owner_(self, types_list, owner) -> None:
+                        recorded["declared"] = list(types_list)
+
+                    def setData_forType_(self, data, uti: str) -> None:
+                        recorded["data"][uti] = data
+
+                fake_pb = FakePasteboard()
+
+                class FakeNSPasteboard:
+                    @staticmethod
+                    def generalPasteboard() -> FakePasteboard:
+                        return fake_pb
+
+                fake_appkit = types.SimpleNamespace(
+                    NSData=FakeNSData,
+                    NSPasteboard=FakeNSPasteboard,
+                )
+                with patch.dict(sys.modules, {"AppKit": fake_appkit}):
+                    mode_mac, _msg_mac = copy_chart_to_clipboard(
+                        svg_text,
+                        pdf_bytes=pdf_bytes,
+                        png_bytes=png_bytes,
+                        platform="darwin",
+                    )
+                self.assertEqual(mode_mac, "macos_pasteboard")
+                self.assertTrue(recorded["cleared"])
+                self.assertEqual(
+                    recorded["declared"],
+                    ["com.adobe.pdf", "public.svg-image", "public.png"],
+                )
+                self.assertEqual(recorded["data"]["com.adobe.pdf"], pdf_bytes)
+                self.assertEqual(recorded["data"]["public.svg-image"], svg_text.encode("utf-8"))
+                self.assertEqual(recorded["data"]["public.png"], png_bytes)
+                self.assertNotIn("public.utf8-plain-text", recorded["data"])
+
+                # macOS fallback path without AppKit: explicit PNG fallback notice, no raw text
+                with patch.dict(sys.modules, {"AppKit": None}):
+                    mode_fb, msg_fb = copy_chart_to_clipboard(
+                        svg_text,
+                        pdf_bytes=pdf_bytes,
+                        png_bytes=png_bytes,
+                        platform="darwin",
+                    )
+                self.assertEqual(mode_fb, "macos_png_fallback")
+                self.assertIn("pyobjc-framework-Cocoa", msg_fb)
+                mime_fb = QApplication.clipboard().mimeData()
+                self.assertTrue(mime_fb.hasImage())
+                self.assertTrue(mime_fb.hasFormat("image/svg+xml"))
+                self.assertFalse(mime_fb.hasText())
+            finally:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
