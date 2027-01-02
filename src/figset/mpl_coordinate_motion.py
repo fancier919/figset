@@ -522,9 +522,10 @@ class _CoordinateMotionMixin:
     ):
         """Return draggable settings for a registered target."""
 
-        if target_type in {"annotation", "annotation_xy"} and self._chart_model is not None:
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"} and self._chart_model is not None:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
             for ann in self._chart_model.annotations:
-                if ann.key == target_key:
+                if ann.key == base_key:
                     return ann
             return None
         if target_type in {"axis_title", "tick"} and self._chart_model is not None:

@@ -337,9 +337,10 @@ class _StudioInteractionMixin:
             self._switch_inspector_tab("legend")
             if target_key:
                 self.legend_panel.select_external_shape(target_key)
-        elif target_type in {"annotation", "annotation_xy"}:
-            if self.annotations_dialog.isVisible() and target_key:
-                self.annotations_dialog.select_annotation(target_key)
+        elif target_type in {"annotation", "annotation_xy", "annotation_cp"}:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
+            if self.annotations_dialog.isVisible() and base_key:
+                self.annotations_dialog.select_annotation(base_key)
         elif target_type in {"chart", "plot", "title"}:
             self._switch_inspector_tab("style")
 
@@ -375,9 +376,10 @@ class _StudioInteractionMixin:
         if doc is None:
             return False
         msg = ""
-        if target_type in {"annotation", "annotation_xy"}:
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"}:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
             ann = next(
-                (a for a in doc.chart.annotations if a.key == target_key),
+                (a for a in doc.chart.annotations if a.key == base_key),
                 None,
             )
             if ann is None:
@@ -387,7 +389,7 @@ class _StudioInteractionMixin:
                 msg = "注釈・図形を非表示にしました"
             else:
                 doc.chart.annotations = [
-                    a for a in doc.chart.annotations if a.key != target_key
+                    a for a in doc.chart.annotations if a.key != base_key
                 ]
                 msg = "注釈・図形を削除しました"
         elif target_type == "external_shape":
@@ -511,25 +513,26 @@ class _StudioInteractionMixin:
         if doc is None:
             return menu
 
-        if target_type in {"annotation", "annotation_xy"}:
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"}:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
             edit_act = menu.addAction("注釈・図形を編集...")
             edit_act.triggered.connect(
-                lambda _c=False, k=target_key: self.open_annotations_dialog(k)
+                lambda _c=False, k=base_key: self.open_annotations_dialog(k)
             )
             dup_act = menu.addAction("複製")
             dup_act.triggered.connect(
-                lambda _c=False, k=target_key: self._duplicate_annotation_by_key(k)
+                lambda _c=False, k=base_key: self._duplicate_annotation_by_key(k)
             )
             hide_act = menu.addAction("非表示")
             hide_act.triggered.connect(
-                lambda _c=False, t=target_type, k=target_key: self._delete_or_hide_target(
+                lambda _c=False, t=target_type, k=base_key: self._delete_or_hide_target(
                     t, k, hide_only=True
                 )
             )
             menu.addSeparator()
             del_act = menu.addAction("削除 (Delete)")
             del_act.triggered.connect(
-                lambda _c=False, t=target_type, k=target_key: self._delete_or_hide_target(
+                lambda _c=False, t=target_type, k=base_key: self._delete_or_hide_target(
                     t, k, hide_only=False
                 )
             )
@@ -641,10 +644,11 @@ class _StudioInteractionMixin:
             for item_label, kind in (
                 ("テキスト", "text"),
                 ("矢印注釈", "callout"),
-                ("水平線", "hline"),
-                ("垂直線", "vline"),
                 ("四角形", "rect"),
                 ("楕円", "ellipse"),
+                ("数式曲線", "formula"),
+                ("近似曲線", "trendline"),
+                ("自由曲線", "curve"),
             ):
                 act = add_menu.addAction(item_label)
                 act.triggered.connect(
@@ -684,8 +688,9 @@ class _StudioInteractionMixin:
             self.open_legend_detail_dialog("legend")
         elif target_type == "legend_table":
             self.open_legend_detail_dialog("table")
-        elif target_type in {"annotation", "annotation_xy"}:
-            self.open_annotations_dialog(target_key)
+        elif target_type in {"annotation", "annotation_xy", "annotation_cp"}:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
+            self.open_annotations_dialog(base_key)
         elif target_type == "title":
             self.open_style_detail_dialog()
 
@@ -707,8 +712,9 @@ class _StudioInteractionMixin:
             self.legend_detail_dialog.sync_legend_position(left, top)
         elif target_type == "legend_table":
             self.legend_detail_dialog.sync_legend_table_position(left, 1.0 - top)
-        elif target_type in {"annotation", "annotation_xy"}:
-            self.annotations_dialog.sync_position(target_key)
+        elif target_type in {"annotation", "annotation_xy", "annotation_cp"}:
+            base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
+            self.annotations_dialog.sync_position(base_key)
             self.selection_pill.setText(f"注釈位置: ({left:.3g}, {top:.3g})")
         elif target_type in {"axis_title", "tick"}:
             doc = self.active_document()

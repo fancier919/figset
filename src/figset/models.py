@@ -31,8 +31,22 @@ LegendPositionMode = Literal["preset", "manual"]
 LegendLayoutDirection = Literal["vertical", "horizontal"]
 LegendTableCellMode = Literal["line_marker", "line", "marker", "none"]
 CoordinateTarget = Literal["chart", "plot"]
-AnnotationKind = Literal["text", "callout", "hline", "vline", "rect", "ellipse"]
+AnnotationKind = Literal[
+    "text",
+    "callout",
+    "hline",
+    "vline",
+    "rect",
+    "ellipse",
+    "formula",
+    "trendline",
+    "curve",
+]
 AnnotationCoordSystem = Literal["data", "axes"]
+TrendlineFitType = Literal["linear", "poly", "exp", "log", "power", "moving_avg"]
+FreeformCurveMode = Literal["spline", "bezier", "polyline"]
+FormulaMode = Literal["explicit", "parametric"]
+PointArrowMode = Literal["none", "forward", "backward", "both"]
 MathFontSet = Literal["auto", "stix", "stixsans", "cm", "dejavusans"]
 MplPostCommandErrorPolicy = Literal["continue", "stop"]
 ErrorBarMode = Literal["fixed", "percent", "delta", "bounds"]
@@ -124,6 +138,27 @@ class AnnotationData:
     font_family: str = ""
     line_style: AxisLineStyle = "solid"
     line_width: float = 1.2
+    formula: str = ""
+    formula_mode: FormulaMode = "explicit"
+    formula_x: str = ""
+    formula_y: str = ""
+    x_min: float | None = None
+    x_max: float | None = None
+    y_min: float | None = None
+    y_max: float | None = None
+    t_min: str = "0"
+    t_max: str = "2*pi"
+    samples: int = 300
+    source_series_key: str = ""
+    fit_type: TrendlineFitType = "linear"
+    fit_degree: int = 2
+    show_equation: bool = True
+    show_r2: bool = True
+    control_points: list[list[float]] = field(default_factory=list)
+    control_point_arrows: list[PointArrowMode] = field(default_factory=list)
+    curve_mode: FreeformCurveMode = "spline"
+    y_axis_group: str = "xlPrimary"
+    show_in_legend: bool = False
 
 
 @dataclass(slots=True)
@@ -404,6 +439,7 @@ class SeriesData:
     callout_label_size: float = 9.0
     raw: dict[str, Any] = field(default_factory=dict)
     point_ids: list[str] = field(default_factory=list)
+    point_arrows: dict[str, PointArrowMode] = field(default_factory=dict)
     type_override: bool = False
     y_error_bars: ErrorBarSettings = field(default_factory=ErrorBarSettings)
     x_error_bars: ErrorBarSettings = field(default_factory=ErrorBarSettings)
@@ -446,6 +482,15 @@ class SeriesData:
             }
         else:
             self.bar_point_hatch_colors = {}
+        if isinstance(self.point_arrows, dict):
+            valid_arrows = {"forward", "backward", "both"}
+            self.point_arrows = {
+                str(k): str(v)  # type: ignore[misc]
+                for k, v in self.point_arrows.items()
+                if str(k) and str(v) in valid_arrows
+            }
+        else:
+            self.point_arrows = {}
         valid_error_fields = set(ErrorBarSettings.__dataclass_fields__.keys())
         for attr in ("y_error_bars", "x_error_bars"):
             raw_err = getattr(self, attr)

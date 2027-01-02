@@ -13,6 +13,7 @@ from matplotlib.patches import (
 )
 from matplotlib.text import Text
 
+from .curve_math import sample_freeform_curve
 from .models import (
     AnnotationData,
     AxisSettings,
@@ -283,8 +284,20 @@ class _CanvasInteractionMixin:
                 0.0,
             )
             return
-        if target_type in {"annotation", "annotation_xy"} and isinstance(settings, AnnotationData):
-            if target_type == "annotation_xy" or settings.kind in {
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"} and isinstance(settings, AnnotationData):
+            if target_type == "annotation_cp" and ":" in target_key:
+                try:
+                    cp_idx = int(target_key.split(":", 1)[1])
+                except ValueError:
+                    cp_idx = -1
+                if 0 <= cp_idx < len(settings.control_points):
+                    val_x, val_y = (
+                        float(settings.control_points[cp_idx][0]),
+                        float(settings.control_points[cp_idx][1]),
+                    )
+                else:
+                    return
+            elif target_type == "annotation_xy" or settings.kind in {
                 "hline",
                 "vline",
                 "rect",
@@ -376,7 +389,7 @@ class _CanvasInteractionMixin:
             )
         if target_type == "tick":
             return float(start_x), float(start_y)
-        if target_type in {"annotation", "annotation_xy"}:
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"}:
             settings = self._drag_settings(target_type, target_key)
             if isinstance(settings, AnnotationData):
                 return self._pixel_to_annotation_xy(
@@ -516,7 +529,7 @@ class _CanvasInteractionMixin:
             )
             return
 
-        if target_type in {"annotation", "annotation_xy"}:
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"}:
             settings = self._drag_settings(target_type, target_key)
             if not isinstance(settings, AnnotationData):
                 return
@@ -524,13 +537,29 @@ class _CanvasInteractionMixin:
             if cursor_position is None:
                 return
             cursor_x, cursor_y = drag_origin or cursor_position
-            if target_type == "annotation_xy" or settings.kind in {
+            if target_type == "annotation_cp" and ":" in target_key:
+                try:
+                    cp_idx = int(target_key.split(":", 1)[1])
+                except ValueError:
+                    return
+                if not (0 <= cp_idx < len(settings.control_points)):
+                    return
+                anchor_x, anchor_y = (
+                    float(settings.control_points[cp_idx][0]),
+                    float(settings.control_points[cp_idx][1]),
+                )
+            elif target_type == "annotation_xy" or settings.kind in {
                 "hline",
                 "vline",
                 "rect",
                 "ellipse",
             }:
                 anchor_x, anchor_y = float(settings.xy_x), float(settings.xy_y)
+            elif settings.kind == "curve" and settings.control_points:
+                anchor_x, anchor_y = (
+                    float(settings.control_points[0][0]),
+                    float(settings.control_points[0][1]),
+                )
             else:
                 anchor_x, anchor_y = float(settings.text_x), float(settings.text_y)
             self._activate_drag(
@@ -619,6 +648,7 @@ class _CanvasInteractionMixin:
             "axis_title",
             "annotation",
             "annotation_xy",
+            "annotation_cp",
         }:
             return True
         if target_type == "tick":
@@ -657,7 +687,7 @@ class _CanvasInteractionMixin:
                 settings,
             )
             return
-        if target_type in {"annotation", "annotation_xy"} and isinstance(
+        if target_type in {"annotation", "annotation_xy", "annotation_cp"} and isinstance(
             settings, AnnotationData
         ):
             self._continue_annotation_drag(
@@ -712,12 +742,35 @@ class _CanvasInteractionMixin:
         if not (math.isfinite(new_x) and math.isfinite(new_y)):
             return
 
-        entry = self._annotation_artists.get(target_key, {})
+        base_key = target_key.split(":", 1)[0] if target_type == "annotation_cp" else target_key
+        entry = self._annotation_artists.get(base_key, {})
         main_artist = entry.get("main")
         label_artist = entry.get("label")
         tip_artist = entry.get("tip")
+        cp_handles = entry.get("handles") or []
 
-        if target_type == "annotation_xy":
+        if target_type == "annotation_cp" and ":" in target_key:
+            try:
+                cp_idx = int(target_key.split(":", 1)[1])
+            except ValueError:
+                return
+            if not (0 <= cp_idx < len(settings.control_points)):
+                return
+            settings.control_points[cp_idx] = [new_x, new_y]
+            xs, ys = sample_freeform_curve(
+                settings.control_points,
+                mode=settings.curve_mode,
+                closed=settings.box_visible,
+            )
+            if main_artist is not None and len(xs) >= 2:
+                main_artist.set_data(xs, ys)
+            fill_artist = entry.get("fill")
+            if fill_artist is not None and len(xs) >= 3:
+                fill_artist.set_xy(list(zip(xs, ys)))
+            if 0 <= cp_idx < len(cp_handles):
+                cp_handles[cp_idx].set_data([new_x], [new_y])
+            out_x, out_y = new_x, new_y
+        elif target_type == "annotation_xy":
             settings.xy_x = new_x
             settings.xy_y = new_y
             if main_artist is not None and hasattr(main_artist, "xy"):
@@ -748,6 +801,36 @@ class _CanvasInteractionMixin:
                 main_artist.set_xy((new_x - w * 0.5, new_y - h * 0.5))
             elif isinstance(main_artist, Ellipse):
                 main_artist.set_center((new_x, new_y))
+            if label_artist is not None:
+                label_artist.set_position((new_x, new_y))
+            out_x, out_y = new_x, new_y
+        elif settings.kind == "curve" and settings.control_points:
+            dx = new_x - float(settings.control_points[0][0])
+            dy = new_y - float(settings.control_points[0][1])
+            settings.control_points = [
+                [float(pt[0]) + dx, float(pt[1]) + dy]
+                for pt in settings.control_points
+            ]
+            xs, ys = sample_freeform_curve(
+                settings.control_points,
+                mode=settings.curve_mode,
+                closed=settings.box_visible,
+            )
+            if main_artist is not None and len(xs) >= 2:
+                main_artist.set_data(xs, ys)
+            fill_artist = entry.get("fill")
+            if fill_artist is not None and len(xs) >= 3:
+                fill_artist.set_xy(list(zip(xs, ys)))
+            for idx, handle in enumerate(cp_handles):
+                if idx < len(settings.control_points):
+                    handle.set_data(
+                        [settings.control_points[idx][0]],
+                        [settings.control_points[idx][1]],
+                    )
+            out_x, out_y = new_x, new_y
+        elif settings.kind in {"formula", "trendline"}:
+            settings.text_x = new_x
+            settings.text_y = new_y
             if label_artist is not None:
                 label_artist.set_position((new_x, new_y))
             out_x, out_y = new_x, new_y

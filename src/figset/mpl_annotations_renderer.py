@@ -11,12 +11,24 @@ from matplotlib.offsetbox import (
     AnnotationBbox,
     OffsetImage,
 )
+from matplotlib.path import Path
 from matplotlib.patches import (
     Ellipse,
+    PathPatch,
+    Polygon,
     Rectangle,
 )
 
-from .data_view import view_indices
+from .curve_math import (
+    compute_point_arrow_segments,
+    evaluate_formula_curve,
+    fit_trendline,
+    format_trendline_label,
+    normalize_control_point_arrows,
+    sample_freeform_curve,
+)
+from .data_view import point_values, view_indices
+from .date_view import date_coordinate
 from .models import (
     AnnotationData,
     ChartModel,
@@ -77,17 +89,77 @@ class _AnnotationRendererMixin:
             return None
         return self._pixel_to_annotation_xy(float(px), float(py), coord_system)
 
-    def _draw_annotations(self, chart: ChartModel) -> None:
-        """Draw free annotations, reference lines, and simple shapes on the primary axes."""
+    def _draw_annotations(self, chart: ChartModel) -> list[tuple[Any, str]]:
+        """Draw free annotations, shapes, and curves, returning extra legend entries."""
 
+        extra_legend: list[tuple[Any, str]] = []
         for annotation in chart.annotations:
-            self._draw_annotation(annotation)
+            legend_item = self._draw_annotation(annotation, chart=chart)
+            if legend_item is not None:
+                extra_legend.append(legend_item)
+        return extra_legend
 
-    def _draw_annotation(self, annotation: AnnotationData) -> None:
-        """Draw one annotation/shape using data or plot-ratio coordinates."""
+    def _resolve_annotation_axes(
+        self,
+        chart: ChartModel | None,
+        annotation: AnnotationData,
+    ) -> Any:
+        if (
+            chart is not None
+            and annotation.y_axis_group == "xlSecondary"
+            and "y_secondary" in self.axis_axes
+        ):
+            return self.axis_axes["y_secondary"]
+        return self.axes
+
+    def _extract_series_xy_for_trendline(
+        self,
+        chart: ChartModel,
+        series: SeriesData,
+    ) -> tuple[list[float], list[float]]:
+        """Extract visible numeric (x, y) pairs for trendline fitting."""
+
+        xs_out: list[float] = []
+        ys_out: list[float] = []
+        raw_xs, raw_ys, indices = point_values(chart, series)
+        for pos, (raw_x, raw_y) in enumerate(zip(raw_xs, raw_ys)):
+            if raw_y is None:
+                continue
+            try:
+                fy = float(raw_y)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(fy):
+                continue
+            if chart.x_mode == "category":
+                fx = float(indices[pos]) if pos < len(indices) else float(pos)
+            elif chart.x_mode == "datetime":
+                coord = date_coordinate(raw_x)
+                if coord is None:
+                    continue
+                fx = float(coord)
+            else:
+                if raw_x is None:
+                    continue
+                try:
+                    fx = float(raw_x)
+                except (TypeError, ValueError):
+                    continue
+            if math.isfinite(fx):
+                xs_out.append(fx)
+                ys_out.append(fy)
+        return xs_out, ys_out
+
+    def _draw_annotation(
+        self,
+        annotation: AnnotationData,
+        *,
+        chart: ChartModel | None = None,
+    ) -> tuple[Any, str] | None:
+        """Draw one annotation/shape/curve using data or plot-ratio coordinates."""
 
         if not annotation.visible:
-            return
+            return None
         kind = annotation.kind or "callout"
         trans = self._annotation_transform(annotation.coord_system)
         text = safe_mpl_text(annotation.text) if annotation.text_visible else ""
@@ -105,9 +177,344 @@ class _AnnotationRendererMixin:
             if annotation.box_visible
             else "none"
         )
-        entry: dict[str, Any] = {"main": None, "label": None, "tip": None}
+        entry: dict[str, Any] = {
+            "main": None,
+            "label": None,
+            "tip": None,
+            "fill": None,
+            "handles": [],
+            "arrows": [],
+        }
+        legend_item: tuple[Any, str] | None = None
 
-        if kind == "text":
+        if kind == "formula":
+            target_axes = self._resolve_annotation_axes(chart, annotation)
+            xlim = target_axes.get_xlim()
+            ylim = target_axes.get_ylim()
+            x0 = float(annotation.x_min) if annotation.x_min is not None else float(xlim[0])
+            x1 = float(annotation.x_max) if annotation.x_max is not None else float(xlim[1])
+            y0 = float(annotation.y_min) if annotation.y_min is not None else float(ylim[0])
+            y1 = float(annotation.y_max) if annotation.y_max is not None else float(ylim[1])
+            is_x_log = target_axes.get_xscale() == "log"
+            is_y_log = target_axes.get_yscale() == "log"
+            curve_res = evaluate_formula_curve(
+                formula_mode=annotation.formula_mode or "explicit",
+                formula=annotation.formula,
+                formula_x=annotation.formula_x,
+                formula_y=annotation.formula_y,
+                x_min=x0,
+                x_max=x1,
+                y_min=y0,
+                y_max=y1,
+                t_min=annotation.t_min or "0",
+                t_max=annotation.t_max or "2*pi",
+                samples=annotation.samples,
+                is_x_log=is_x_log,
+                is_y_log=is_y_log,
+                include_fill=bool(annotation.box_visible),
+            )
+            if curve_res.error is not None or (curve_res.xs.size < 2 and not curve_res.fill_paths):
+                return None
+            if annotation.box_visible and curve_res.fill_paths:
+                fill_mpl_paths = [
+                    Path(verts, codes)
+                    for verts, codes in curve_res.fill_paths
+                    if len(verts) >= 3
+                ]
+                if fill_mpl_paths:
+                    compound_path = (
+                        Path.make_compound_path(*fill_mpl_paths)
+                        if len(fill_mpl_paths) > 1
+                        else fill_mpl_paths[0]
+                    )
+                    patch = PathPatch(
+                        compound_path,
+                        facecolor=face_rgba,
+                        edgecolor="none",
+                        zorder=78,
+                        clip_on=True,
+                    )
+                    target_axes.add_patch(patch)
+                    entry["fill"] = patch
+            has_finite_line = curve_res.xs.size >= 2 and any(
+                math.isfinite(float(vx)) and math.isfinite(float(vy))
+                for vx, vy in zip(curve_res.xs, curve_res.ys)
+            )
+            if not has_finite_line:
+                if entry["fill"] is None:
+                    return None
+                line = None
+            else:
+                line = target_axes.plot(
+                    curve_res.xs,
+                    curve_res.ys,
+                    color=edge_rgba,
+                    linestyle=ls,
+                    linewidth=max(float(annotation.line_width), 0.4),
+                    zorder=79,
+                    clip_on=True,
+                    scalex=False,
+                    scaley=False,
+                )[0]
+                line.set_picker(8)
+                self._register_artist(
+                    line,
+                    f"Formula {annotation.text or annotation.formula}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["main"] = line
+            if text.strip():
+                lbl = self.axes.text(
+                    annotation.text_x,
+                    annotation.text_y,
+                    text,
+                    transform=trans,
+                    ha="left",
+                    va="center",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                    **font_kw,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"Formula {text}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+            if annotation.show_in_legend and line is not None:
+                if annotation.text.strip():
+                    legend_label = annotation.text.strip()
+                elif annotation.formula_mode == "parametric":
+                    legend_label = f"({annotation.formula_x.strip()}, {annotation.formula_y.strip()})"
+                elif "=" in annotation.formula:
+                    legend_label = annotation.formula.strip()
+                else:
+                    legend_label = f"$y = {annotation.formula.strip()}$"
+                legend_item = (line, safe_mpl_text(legend_label))
+        elif kind == "trendline":
+            if chart is None or not chart.series:
+                return None
+            src_series = next(
+                (s for s in chart.series if s.key == annotation.source_series_key),
+                chart.series[0],
+            )
+            target_axes = self._series_axes(src_series)
+            xs_src, ys_src = self._extract_series_xy_for_trendline(chart, src_series)
+            fit = fit_trendline(
+                xs_src,
+                ys_src,
+                fit_type=annotation.fit_type,
+                degree=annotation.fit_degree,
+                x_min=annotation.x_min,
+                x_max=annotation.x_max,
+                samples=annotation.samples,
+                is_x_log=(target_axes.get_xscale() == "log"),
+            )
+            if fit.error is not None or fit.x_curve.size < 2:
+                return None
+            line = target_axes.plot(
+                fit.x_curve,
+                fit.y_curve,
+                color=edge_rgba,
+                linestyle=ls,
+                linewidth=max(float(annotation.line_width), 0.4),
+                zorder=79,
+                clip_on=True,
+                scalex=False,
+                scaley=False,
+            )[0]
+            line.set_picker(8)
+            self._register_artist(
+                line,
+                f"Trendline {src_series.name}".strip(),
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = line
+            auto_label = format_trendline_label(
+                fit,
+                show_equation=bool(annotation.show_equation),
+                show_r2=bool(annotation.show_r2),
+            )
+            disp_label = text.strip() or safe_mpl_text(auto_label)
+            if annotation.text_visible and disp_label:
+                lbl = self.axes.text(
+                    annotation.text_x,
+                    annotation.text_y,
+                    disp_label,
+                    transform=trans,
+                    ha="left",
+                    va="center",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                    **font_kw,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"Trendline {src_series.name}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+            if annotation.show_in_legend:
+                legend_label = (
+                    annotation.text.strip()
+                    or f"{src_series.name} ({annotation.fit_type})"
+                )
+                legend_item = (line, safe_mpl_text(legend_label))
+        elif kind == "curve":
+            xs, ys = sample_freeform_curve(
+                annotation.control_points,
+                mode=annotation.curve_mode,
+                closed=bool(annotation.box_visible),
+            )
+            if xs.size < 2:
+                return None
+            if annotation.box_visible and xs.size >= 3:
+                poly = Polygon(
+                    list(zip(xs, ys)),
+                    closed=True,
+                    transform=trans,
+                    facecolor=face_rgba,
+                    edgecolor="none",
+                    zorder=78,
+                    clip_on=(annotation.coord_system == "data"),
+                )
+                self.axes.add_patch(poly)
+                entry["fill"] = poly
+            line = self.axes.plot(
+                xs,
+                ys,
+                transform=trans,
+                color=edge_rgba,
+                linestyle=ls,
+                linewidth=max(float(annotation.line_width), 0.4),
+                zorder=79,
+                clip_on=(annotation.coord_system == "data"),
+                scalex=False,
+                scaley=False,
+            )[0]
+            line.set_picker(8)
+            self._register_artist(
+                line,
+                f"Curve {text}".strip(),
+                "annotation",
+                annotation.key,
+            )
+            entry["main"] = line
+            cp_arrows = normalize_control_point_arrows(
+                len(annotation.control_points),
+                annotation.control_point_arrows,
+                legacy_end_arrow=bool(annotation.arrow_visible),
+            )
+            arrow_artists: list[Any] = []
+            lw_val = max(float(annotation.line_width), 0.8)
+            mut_scale = max(10.0, 9.0 + lw_val * 1.8)
+            for idx, pt in enumerate(annotation.control_points):
+                if len(pt) < 2:
+                    continue
+                mode = cp_arrows[idx]
+                if mode == "none":
+                    continue
+                if idx == 0:
+                    s_idx: int | None = 0
+                elif idx == len(annotation.control_points) - 1 and not annotation.box_visible:
+                    s_idx = int(xs.size) - 1
+                else:
+                    s_idx = None
+                segments = compute_point_arrow_segments(
+                    xs,
+                    ys,
+                    float(pt[0]),
+                    float(pt[1]),
+                    mode,
+                    sample_index=s_idx,
+                    closed=bool(annotation.box_visible),
+                )
+                for tail_xy, tip_xy in segments:
+                    arr = self.axes.annotate(
+                        "",
+                        xy=tip_xy,
+                        xytext=tail_xy,
+                        xycoords=trans,
+                        textcoords=trans,
+                        arrowprops={
+                            "arrowstyle": "-|>",
+                            "color": edge_rgba,
+                            "linewidth": lw_val,
+                            "mutation_scale": mut_scale,
+                            "shrinkA": 0,
+                            "shrinkB": 0,
+                        },
+                        zorder=80,
+                        clip_on=(annotation.coord_system == "data"),
+                    )
+                    arrow_artists.append(arr)
+            entry["arrows"] = arrow_artists
+            cp_handles: list[Any] = []
+            for idx, pt in enumerate(annotation.control_points):
+                if len(pt) < 2:
+                    continue
+                handle = Line2D(
+                    [float(pt[0])],
+                    [float(pt[1])],
+                    transform=trans,
+                    marker="o",
+                    markersize=6.0,
+                    markerfacecolor="#ffffff",
+                    markeredgecolor="#2563eb",
+                    markeredgewidth=1.4,
+                    linestyle="None",
+                    zorder=82,
+                    clip_on=False,
+                )
+                handle.set_gid("annotation_cp_handle")
+                self.axes.add_line(handle)
+                handle.set_picker(8)
+                self._register_artist(
+                    handle,
+                    f"Curve point {idx + 1}",
+                    "annotation_cp",
+                    f"{annotation.key}:{idx}",
+                )
+                cp_handles.append(handle)
+            entry["handles"] = cp_handles
+            if text.strip():
+                lbl = self.axes.text(
+                    annotation.text_x,
+                    annotation.text_y,
+                    text,
+                    transform=trans,
+                    ha="left",
+                    va="center",
+                    color=annotation.text_color,
+                    fontsize=annotation.font_size,
+                    fontweight=weight,
+                    zorder=80,
+                    clip_on=False,
+                    **font_kw,
+                )
+                lbl.set_picker(True)
+                self._register_artist(
+                    lbl,
+                    f"Curve {text}".strip(),
+                    "annotation",
+                    annotation.key,
+                )
+                entry["label"] = lbl
+            if annotation.show_in_legend:
+                legend_item = (line, safe_mpl_text(annotation.text.strip() or "Curve"))
+        elif kind == "text":
             if not text.strip():
                 return
             bbox = None
@@ -374,6 +781,7 @@ class _AnnotationRendererMixin:
                 entry["tip"] = tip
 
         self._annotation_artists[annotation.key] = entry
+        return legend_item
 
     def _draw_external_shape(self, shape: ExternalSvgShape) -> None:
         """Draw one embedded SVG shape as a preview overlay."""

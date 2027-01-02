@@ -11,6 +11,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.transforms import offset_copy
 
+from .curve_math import compute_point_arrow_segments
 from .data_view import (
     category_display_label,
     category_group,
@@ -313,7 +314,99 @@ class _SeriesRendererMixin:
             )
             self._draw_data_labels(series, axes, x_plot, y_plot, x_values, y_values)
             self._draw_callout_label(series, axes, x_plot, y_plot)
+            if render_kind in {"line", "scatter"} and series.point_arrows:
+                arrow_color = (
+                    result.get_color()
+                    if hasattr(result, "get_color")
+                    else (color or "#1e293b")
+                )
+                self._draw_series_point_arrows(
+                    chart,
+                    series,
+                    axes,
+                    x_plot,
+                    y_plot,
+                    arrow_color,
+                    alpha,
+                    series_zorder(series),
+                )
         return result
+
+    def _draw_series_point_arrows(
+        self,
+        chart: ChartModel,
+        series: SeriesData,
+        axes: Any,
+        x_plot: list[Any],
+        y_plot: list[float],
+        color: Any,
+        alpha: float,
+        zorder: float,
+    ) -> list[Any]:
+        """Draw directional arrowheads at individual scatter/line series data points."""
+
+        if not series.point_arrows:
+            return []
+        indices = view_indices(chart, series)
+        xs_num: list[float] = []
+        ys_num: list[float] = []
+        pids: list[str] = []
+        count = min(len(x_plot), len(y_plot), len(indices))
+        for pos in range(count):
+            src_i = indices[pos]
+            if src_i >= len(series.point_ids):
+                continue
+            rx = x_plot[pos]
+            ry = y_plot[pos]
+            if rx is None or ry is None:
+                continue
+            try:
+                fx = float(rx)
+                fy = float(ry)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                continue
+            xs_num.append(fx)
+            ys_num.append(fy)
+            pids.append(series.point_ids[src_i])
+
+        if len(xs_num) < 2:
+            return []
+        lw_val = max(float(series.line_width), 1.0)
+        mut_scale = max(10.0, 9.0 + lw_val * 1.8)
+        artists: list[Any] = []
+        for seq_i, pid in enumerate(pids):
+            mode = series.point_arrows.get(pid, "none")
+            if mode not in {"forward", "backward", "both"}:
+                continue
+            segments = compute_point_arrow_segments(
+                xs_num,
+                ys_num,
+                xs_num[seq_i],
+                ys_num[seq_i],
+                mode,
+                sample_index=seq_i,
+            )
+            for tail_xy, tip_xy in segments:
+                arr = axes.annotate(
+                    "",
+                    xy=tip_xy,
+                    xytext=tail_xy,
+                    arrowprops={
+                        "arrowstyle": "-|>",
+                        "color": color,
+                        "alpha": alpha,
+                        "linewidth": lw_val,
+                        "mutation_scale": mut_scale,
+                        "shrinkA": 0,
+                        "shrinkB": 0,
+                    },
+                    zorder=zorder + 0.15,
+                    clip_on=True,
+                )
+                artists.append(arr)
+        return artists
 
     @staticmethod
     def _is_valid_error_coord(value: Any) -> bool:

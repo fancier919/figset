@@ -335,13 +335,18 @@ class ChartCanvas(
         self._apply_axis_limits_and_crossing(chart, requested_visible)
         self._apply_empty_datetime_guard(chart, requested_visible)
         self._sync_background_secondary_axes(chart)
-        self._draw_annotations(chart)
+        extra_legend_entries = self._draw_annotations(chart)
         self._register_axes_artists()
         self._apply_plot_area(chart)
         self._draw_chart_title(chart)
         self._apply_axis_label_positions(chart)
 
-        legend_artist = self._draw_legend(chart, legend_entries, legend_visible)
+        legend_artist = self._draw_legend(
+            chart,
+            legend_entries,
+            legend_visible,
+            extra_entries=extra_legend_entries,
+        )
         self._legend_artist = legend_artist
         self._draw_legend_table(chart)
         for shape in self._external_shapes:
@@ -515,11 +520,15 @@ class ChartCanvas(
         chart: ChartModel,
         legend_entries: list[tuple[SeriesData, Any, str]],
         legend_visible: bool | None,
+        extra_entries: list[tuple[Any, str]] | None = None,
     ) -> Any | None:
         show_legend = chart.legend_visible if legend_visible is None else legend_visible
         ordered_entries = self._ordered_legend_entries(chart, legend_entries)
         handles = [handle for _series, handle, _label in ordered_entries]
         labels = [safe_mpl_text(label) for _series, _handle, label in ordered_entries]
+        for extra_handle, extra_label in extra_entries or ():
+            handles.append(extra_handle)
+            labels.append(safe_mpl_text(extra_label))
         if not show_legend or not handles:
             return None
         legend_kwargs: dict[str, Any] = {}
@@ -642,6 +651,10 @@ class ChartCanvas(
             for entry in self._annotation_artists.values()
             if entry.get("tip") is not None
         ]
+        for entry in self._annotation_artists.values():
+            cp_handles = entry.get("handles")
+            if cp_handles:
+                handles.extend(cp_handles)
         artists = [*self._point_overlays, *self._feedback.artists, *handles]
         states = [(artist, artist.get_visible()) for artist in artists]
         try:

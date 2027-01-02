@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 from typing import Any, Callable
 
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QDialog,
+    QFrame,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -20,11 +23,22 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .curve_math import (
+    fit_trendline,
+    format_trendline_label,
+    normalize_control_point_arrows,
+    parse_formula_equation,
+    validate_parametric_formula,
+)
+from .data_view import point_values, view_indices
+from .date_view import date_coordinate
 from .models import AnnotationData, AnnotationKind, ChartModel
 from .math_editor_dialog import open_math_editor
 from .widgets import (
@@ -33,6 +47,7 @@ from .widgets import (
     NoWheelComboBox,
     NoWheelDoubleSpinBox,
     NoWheelSpinBox,
+    OptionalFloatEdit,
     ScrubLabel,
     SectionCard,
     SegmentedControl,
@@ -45,11 +60,95 @@ from .widgets import (
 _KIND_ITEMS: tuple[tuple[str, AnnotationKind], ...] = (
     ("テキスト", "text"),
     ("矢印注釈", "callout"),
-    ("水平線", "hline"),
-    ("垂直線", "vline"),
     ("四角形", "rect"),
     ("楕円", "ellipse"),
+    ("数式曲線", "formula"),
+    ("近似曲線", "trendline"),
+    ("自由曲線", "curve"),
 )
+
+_LEGACY_KIND_LABELS: dict[str, str] = {
+    "hline": "水平線 (互換)",
+    "vline": "垂直線 (互換)",
+}
+
+_POINT_ARROW_ITEMS: tuple[tuple[str, str], ...] = (
+    ("なし", "none"),
+    ("→ 順", "forward"),
+    ("← 逆", "backward"),
+    ("↔ 両", "both"),
+)
+
+_QUICK_ADD_SPECS: tuple[tuple[AnnotationKind, str], ...] = (
+    ("text", "テキストを追加"),
+    ("callout", "矢印注釈を追加"),
+    ("rect", "四角形を追加"),
+    ("ellipse", "楕円を追加"),
+    ("formula", "数式曲線 y = f(x) を追加"),
+    ("trendline", "近似曲線（フィッティング）を追加"),
+    ("curve", "自由曲線を追加"),
+)
+
+
+def _make_annotation_kind_icon(kind: str) -> QIcon:
+    """Draw a crisp HiDPI 18x18 vector icon for the quick-add annotation toolbar."""
+
+    dpr = 2.0
+    size = 18
+    pix = QPixmap(int(size * dpr), int(size * dpr))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    ink = QColor("#334155")
+    accent = QColor("#2563EB")
+    pen = QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+
+    if kind == "text":
+        p.drawLine(4, 4, 14, 4)
+        p.drawLine(9, 4, 9, 14)
+        p.drawLine(6.5, 14, 11.5, 14)
+    elif kind == "callout":
+        p.setPen(QPen(accent, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawLine(3, 14, 13, 5)
+        p.drawLine(13, 5, 9, 5)
+        p.drawLine(13, 5, 13, 9)
+        p.setPen(pen)
+        p.setBrush(QColor("#EFF6FF"))
+        p.drawRoundedRect(2, 11, 6, 4.5, 1, 1)
+    elif kind == "rect":
+        p.setBrush(QColor(219, 234, 254, 160))
+        p.drawRoundedRect(3, 4, 12, 10, 1.5, 1.5)
+    elif kind == "ellipse":
+        p.setBrush(QColor(255, 237, 213, 170))
+        p.drawEllipse(3, 4, 12, 10)
+    elif kind == "formula":
+        p.setPen(QPen(QColor("#DC2626"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        path = QPainterPath()
+        path.moveTo(2, 13)
+        path.cubicTo(6, 13, 7, 4, 16, 4)
+        p.drawPath(path)
+    elif kind == "trendline":
+        p.setPen(QPen(accent, 1.4, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(3, 14, 15, 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ink)
+        for dx, dy in ((3.5, 12.5), (7, 11), (10.5, 7), (14, 5.5)):
+            p.drawEllipse(QPoint(int(round(dx)), int(round(dy))), 1.5, 1.5)
+    elif kind == "curve":
+        p.setPen(QPen(QColor("#059669"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        path = QPainterPath()
+        path.moveTo(2.5, 13.5)
+        path.cubicTo(5.5, 2.5, 11.5, 15.5, 15.5, 4.5)
+        p.drawPath(path)
+        p.setPen(QPen(accent, 1.1))
+        p.setBrush(QColor("#FFFFFF"))
+        for cx, cy in ((2.5, 13.5), (15.5, 4.5)):
+            p.drawEllipse(QPoint(int(round(cx)), int(round(cy))), 1.8, 1.8)
+    p.end()
+    return QIcon(pix)
 
 _KIND_BADGE: dict[str, str] = {
     "text": "T",
@@ -58,7 +157,25 @@ _KIND_BADGE: dict[str, str] = {
     "vline": "｜",
     "rect": "□",
     "ellipse": "○",
+    "formula": "ƒ",
+    "trendline": "∿",
+    "curve": "✎",
 }
+
+_TREND_TYPE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("線形 (y = ax + b)", "linear"),
+    ("多項式", "poly"),
+    ("指数 (y = a e^(bx))", "exp"),
+    ("対数 (y = a ln(x) + b)", "log"),
+    ("べき乗 (y = a x^b)", "power"),
+    ("移動平均", "moving_avg"),
+)
+
+_CURVE_MODE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("スプライン (通過点)", "spline"),
+    ("ベジェ曲線", "bezier"),
+    ("折れ線", "polyline"),
+)
 
 _LINE_STYLE_ITEMS: tuple[tuple[str, str], ...] = (
     ("実線", "solid"),
@@ -116,35 +233,30 @@ class AnnotationsDialog(QDialog):
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(8)
 
-        # Quick-add card (2 x 3 chips)
-        add_card = SectionCard("新規追加")
-        row1 = QHBoxLayout()
-        row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(6)
-        row2 = QHBoxLayout()
-        row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(6)
-        quick_items = (
-            ("＋ テキスト", "text", row1),
-            ("＋ 矢印注釈", "callout", row1),
-            ("＋ 水平線", "hline", row1),
-            ("＋ 垂直線", "vline", row2),
-            ("＋ 四角", "rect", row2),
-            ("＋ 楕円", "ellipse", row2),
-        )
-        for label, kind, target_row in quick_items:
-            btn = QPushButton(label)
+        # Compact single-row quick-add icon bar
+        add_bar = QFrame()
+        add_bar.setObjectName("sectionCard")
+        add_layout = QHBoxLayout(add_bar)
+        add_layout.setContentsMargins(8, 6, 8, 6)
+        add_layout.setSpacing(4)
+        add_lbl = QLabel("追加")
+        add_lbl.setObjectName("sectionTitle")
+        add_layout.addWidget(add_lbl)
+        add_layout.addSpacing(4)
+        self.quick_add_buttons: dict[str, QPushButton] = {}
+        for kind, tip in _QUICK_ADD_SPECS:
+            btn = QPushButton()
             btn.setObjectName("subtleChip")
+            btn.setIcon(_make_annotation_kind_icon(kind))
+            btn.setIconSize(QSize(18, 18))
+            btn.setFixedSize(36, 28)
+            btn.setToolTip(tip)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, k=kind: self.add_annotation(k))
-            target_row.addWidget(btn, stretch=1)
-        w1 = QWidget()
-        w1.setLayout(row1)
-        w2 = QWidget()
-        w2.setLayout(row2)
-        add_card.add_widget(w1)
-        add_card.add_widget(w2)
-        root.addWidget(add_card)
+            self.quick_add_buttons[kind] = btn
+            add_layout.addWidget(btn)
+        add_layout.addStretch(1)
+        root.addWidget(add_bar)
 
         # Item list + duplicate/delete buttons
         list_card = SectionCard("配置済み一覧")
@@ -351,6 +463,273 @@ class AnnotationsDialog(QDialog):
             label_width=56,
         )
         body_layout.addWidget(self.style_card)
+
+        # Curve card 1: Formula (explicit y=f(x), x=f(y), implicit LHS=RHS, or parametric x(t), y(t))
+        self.formula_card = SectionCard("数式曲線")
+        self.formula_mode_seg = SegmentedControl(
+            [("通常・陰関数", "explicit"), ("媒介変数", "parametric")]
+        )
+        self.formula_mode_seg.changed.connect(self._on_formula_mode_changed)
+        self.formula_card.add_row("形式", self.formula_mode_seg, label_width=56)
+
+        self.formula_explicit_widget = QWidget()
+        exp_layout = QVBoxLayout(self.formula_explicit_widget)
+        exp_layout.setContentsMargins(0, 0, 0, 0)
+        exp_layout.setSpacing(6)
+
+        exp_expr_row = QHBoxLayout()
+        exp_expr_row.setContentsMargins(0, 0, 0, 0)
+        exp_expr_row.setSpacing(6)
+        exp_lbl = QLabel("数式")
+        exp_lbl.setObjectName("fieldLabel")
+        exp_lbl.setFixedWidth(56)
+        self.formula_edit = QLineEdit()
+        self.formula_edit.setPlaceholderText("例: 2*x + 1, x**2 + y**2 = 1, x = 5")
+        self.formula_edit.editingFinished.connect(self._on_formula_changed)
+        self.formula_edit.returnPressed.connect(self._on_formula_changed)
+        exp_expr_row.addWidget(exp_lbl)
+        exp_expr_row.addWidget(self.formula_edit, stretch=1)
+        exp_layout.addLayout(exp_expr_row)
+
+        exp_x_row = QHBoxLayout()
+        exp_x_row.setContentsMargins(0, 0, 0, 0)
+        exp_x_row.setSpacing(6)
+        exp_x_lbl = QLabel("X範囲")
+        exp_x_lbl.setObjectName("fieldLabel")
+        exp_x_lbl.setFixedWidth(56)
+        self.formula_xmin_edit = OptionalFloatEdit("自動")
+        self.formula_xmin_edit.value_committed.connect(lambda _v: self._on_formula_changed())
+        self.formula_xmax_edit = OptionalFloatEdit("自動")
+        self.formula_xmax_edit.value_committed.connect(lambda _v: self._on_formula_changed())
+        exp_x_row.addWidget(exp_x_lbl)
+        exp_x_row.addWidget(QLabel("最小"))
+        exp_x_row.addWidget(self.formula_xmin_edit, stretch=1)
+        exp_x_row.addWidget(QLabel("最大"))
+        exp_x_row.addWidget(self.formula_xmax_edit, stretch=1)
+        exp_layout.addLayout(exp_x_row)
+
+        exp_y_row = QHBoxLayout()
+        exp_y_row.setContentsMargins(0, 0, 0, 0)
+        exp_y_row.setSpacing(6)
+        exp_y_lbl = QLabel("Y範囲")
+        exp_y_lbl.setObjectName("fieldLabel")
+        exp_y_lbl.setFixedWidth(56)
+        self.formula_ymin_edit = OptionalFloatEdit("自動")
+        self.formula_ymin_edit.value_committed.connect(lambda _v: self._on_formula_changed())
+        self.formula_ymax_edit = OptionalFloatEdit("自動")
+        self.formula_ymax_edit.value_committed.connect(lambda _v: self._on_formula_changed())
+        exp_y_row.addWidget(exp_y_lbl)
+        exp_y_row.addWidget(QLabel("最小"))
+        exp_y_row.addWidget(self.formula_ymin_edit, stretch=1)
+        exp_y_row.addWidget(QLabel("最大"))
+        exp_y_row.addWidget(self.formula_ymax_edit, stretch=1)
+        exp_layout.addLayout(exp_y_row)
+        self.formula_card.add_widget(self.formula_explicit_widget)
+
+        self.formula_parametric_widget = QWidget()
+        par_layout = QVBoxLayout(self.formula_parametric_widget)
+        par_layout.setContentsMargins(0, 0, 0, 0)
+        par_layout.setSpacing(6)
+
+        par_x_row = QHBoxLayout()
+        par_x_row.setContentsMargins(0, 0, 0, 0)
+        par_x_row.setSpacing(6)
+        par_x_lbl = QLabel("x(t)")
+        par_x_lbl.setObjectName("fieldLabel")
+        par_x_lbl.setFixedWidth(56)
+        self.formula_x_edit = QLineEdit()
+        self.formula_x_edit.setPlaceholderText("例: cos(t), 100*cos(t)")
+        self.formula_x_edit.editingFinished.connect(self._on_formula_changed)
+        self.formula_x_edit.returnPressed.connect(self._on_formula_changed)
+        par_x_row.addWidget(par_x_lbl)
+        par_x_row.addWidget(self.formula_x_edit, stretch=1)
+        par_layout.addLayout(par_x_row)
+
+        par_y_row = QHBoxLayout()
+        par_y_row.setContentsMargins(0, 0, 0, 0)
+        par_y_row.setSpacing(6)
+        par_y_lbl = QLabel("y(t)")
+        par_y_lbl.setObjectName("fieldLabel")
+        par_y_lbl.setFixedWidth(56)
+        self.formula_y_edit = QLineEdit()
+        self.formula_y_edit.setPlaceholderText("例: sin(t), 50*sin(t)")
+        self.formula_y_edit.editingFinished.connect(self._on_formula_changed)
+        self.formula_y_edit.returnPressed.connect(self._on_formula_changed)
+        par_y_row.addWidget(par_y_lbl)
+        par_y_row.addWidget(self.formula_y_edit, stretch=1)
+        par_layout.addLayout(par_y_row)
+
+        par_t_row = QHBoxLayout()
+        par_t_row.setContentsMargins(0, 0, 0, 0)
+        par_t_row.setSpacing(6)
+        par_t_lbl = QLabel("t範囲")
+        par_t_lbl.setObjectName("fieldLabel")
+        par_t_lbl.setFixedWidth(56)
+        self.formula_tmin_edit = QLineEdit("0")
+        self.formula_tmin_edit.setPlaceholderText("0")
+        self.formula_tmin_edit.setMinimumWidth(68)
+        self.formula_tmin_edit.editingFinished.connect(self._on_formula_changed)
+        self.formula_tmin_edit.returnPressed.connect(self._on_formula_changed)
+        self.formula_tmax_edit = QLineEdit("2*pi")
+        self.formula_tmax_edit.setPlaceholderText("2*pi")
+        self.formula_tmax_edit.setMinimumWidth(68)
+        self.formula_tmax_edit.editingFinished.connect(self._on_formula_changed)
+        self.formula_tmax_edit.returnPressed.connect(self._on_formula_changed)
+        par_t_row.addWidget(par_t_lbl)
+        par_t_row.addWidget(QLabel("最小"))
+        par_t_row.addWidget(self.formula_tmin_edit, stretch=1)
+        par_t_row.addWidget(QLabel("最大"))
+        par_t_row.addWidget(self.formula_tmax_edit, stretch=1)
+        par_layout.addLayout(par_t_row)
+        self.formula_parametric_widget.setVisible(False)
+        self.formula_card.add_widget(self.formula_parametric_widget)
+
+        self.formula_error_label = QLabel("変数: x, y / 定数: pi, e / 関数: sin, cos, exp, log, sqrt 等")
+        self.formula_error_label.setObjectName("mutedHint")
+        self.formula_error_label.setWordWrap(True)
+        self.formula_card.add_widget(self.formula_error_label)
+
+        self.formula_samples_spin = NoWheelSpinBox()
+        self.formula_samples_spin.setRange(16, 2000)
+        self.formula_samples_spin.set_step_profile(50, fine=10, coarse=200)
+        self.formula_samples_spin.setFixedWidth(74)
+        self.formula_samples_spin.valueChanged.connect(self._on_formula_changed)
+        self.formula_axis_combo = NoWheelComboBox()
+        self.formula_axis_combo.addItem("主軸 (左Y)", "xlPrimary")
+        self.formula_axis_combo.addItem("第2軸 (右Y)", "xlSecondary")
+        self.formula_axis_combo.currentIndexChanged.connect(self._on_formula_changed)
+        self.formula_card.add_row(
+            "分割/軸",
+            self.formula_samples_spin,
+            self.formula_axis_combo,
+            label_width=56,
+        )
+        self.formula_fill_check = QCheckBox("閉曲線を塗る")
+        self.formula_fill_check.toggled.connect(self._on_formula_changed)
+        self.formula_legend_check = QCheckBox("凡例に表示")
+        self.formula_legend_check.toggled.connect(self._on_formula_changed)
+        self.formula_card.add_row(
+            "オプション",
+            self.formula_fill_check,
+            self.formula_legend_check,
+            label_width=56,
+        )
+        body_layout.addWidget(self.formula_card)
+
+        # Curve card 2: Trendline / Fitting
+        self.trendline_card = SectionCard("近似曲線（フィッティング）")
+        self.trend_series_combo = NoWheelComboBox()
+        self.trend_series_combo.currentIndexChanged.connect(self._on_trendline_changed)
+        self.trendline_card.add_row("対象系列", self.trend_series_combo, label_width=56)
+
+        self.trend_type_combo = NoWheelComboBox()
+        for label, key in _TREND_TYPE_ITEMS:
+            self.trend_type_combo.addItem(label, key)
+        self.trend_type_combo.currentIndexChanged.connect(self._on_trendline_changed)
+        self.trendline_card.add_row("近似方式", self.trend_type_combo, label_width=56)
+
+        self.trend_degree_label = QLabel("次数")
+        self.trend_degree_label.setObjectName("fieldLabel")
+        self.trend_degree_spin = NoWheelSpinBox()
+        self.trend_degree_spin.setRange(2, 6)
+        self.trend_degree_spin.setFixedWidth(68)
+        self.trend_degree_spin.valueChanged.connect(self._on_trendline_changed)
+        self.trend_degree_row = QWidget()
+        deg_layout = QHBoxLayout(self.trend_degree_row)
+        deg_layout.setContentsMargins(0, 0, 0, 0)
+        deg_layout.setSpacing(6)
+        self.trend_degree_label.setFixedWidth(56)
+        deg_layout.addWidget(self.trend_degree_label)
+        deg_layout.addWidget(self.trend_degree_spin)
+        deg_layout.addStretch(1)
+        self.trendline_card.add_widget(self.trend_degree_row)
+
+        self.trend_xmin_edit = OptionalFloatEdit("自動")
+        self.trend_xmin_edit.value_committed.connect(lambda _v: self._on_trendline_changed())
+        self.trend_xmax_edit = OptionalFloatEdit("自動")
+        self.trend_xmax_edit.value_committed.connect(lambda _v: self._on_trendline_changed())
+        self.trendline_card.add_row(
+            "X範囲",
+            QLabel("最小"),
+            self.trend_xmin_edit,
+            QLabel("最大"),
+            self.trend_xmax_edit,
+            label_width=56,
+        )
+
+        self.trend_show_eq_check = QCheckBox("式を表示")
+        self.trend_show_eq_check.toggled.connect(self._on_trendline_changed)
+        self.trend_show_r2_check = QCheckBox("R²を表示")
+        self.trend_show_r2_check.toggled.connect(self._on_trendline_changed)
+        self.trend_legend_check = QCheckBox("凡例に表示")
+        self.trend_legend_check.toggled.connect(self._on_trendline_changed)
+        self.trendline_card.add_row(
+            "表示",
+            self.trend_show_eq_check,
+            self.trend_show_r2_check,
+            self.trend_legend_check,
+            label_width=56,
+        )
+
+        self.trend_summary_label = QLabel("")
+        self.trend_summary_label.setObjectName("mutedHint")
+        self.trend_summary_label.setWordWrap(True)
+        self.trendline_card.add_widget(self.trend_summary_label)
+
+        self.trend_to_formula_btn = QPushButton("数式曲線へ変換")
+        self.trend_to_formula_btn.setObjectName("subtleChip")
+        self.trend_to_formula_btn.clicked.connect(self._on_convert_trendline_to_formula)
+        self.trendline_card.add_widget(self.trend_to_formula_btn)
+        body_layout.addWidget(self.trendline_card)
+
+        # Curve card 3: Freeform curve with draggable control points
+        self.curve_card = SectionCard("自由曲線（制御点）")
+        self.curve_mode_combo = NoWheelComboBox()
+        for label, key in _CURVE_MODE_ITEMS:
+            self.curve_mode_combo.addItem(label, key)
+        self.curve_mode_combo.currentIndexChanged.connect(self._on_curve_changed)
+        self.curve_card.add_row("補間方式", self.curve_mode_combo, label_width=56)
+
+        self.curve_closed_check = QCheckBox("閉曲線・塗り")
+        self.curve_closed_check.toggled.connect(self._on_curve_changed)
+        self.curve_legend_check = QCheckBox("凡例に表示")
+        self.curve_legend_check.toggled.connect(self._on_curve_changed)
+        self.curve_card.add_row(
+            "オプション",
+            self.curve_closed_check,
+            self.curve_legend_check,
+            label_width=56,
+        )
+
+        self.cp_table = QTableWidget(0, 3)
+        self.cp_table.setHorizontalHeaderLabels(["X", "Y", "矢印"])
+        header = self.cp_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.cp_table.setColumnWidth(2, 74)
+        self.cp_table.setMinimumHeight(104)
+        self.cp_table.setMaximumHeight(160)
+        self.cp_table.itemChanged.connect(self._on_cp_table_item_changed)
+        self.curve_card.add_widget(self.cp_table)
+
+        cp_btns = QHBoxLayout()
+        cp_btns.setContentsMargins(0, 0, 0, 0)
+        cp_btns.setSpacing(6)
+        self.cp_add_btn = QPushButton("＋ 点を追加")
+        self.cp_add_btn.setObjectName("subtleChip")
+        self.cp_add_btn.clicked.connect(self._on_cp_add_clicked)
+        self.cp_del_btn = QPushButton("選択点を削除")
+        self.cp_del_btn.setObjectName("subtleChip")
+        self.cp_del_btn.clicked.connect(self._on_cp_delete_clicked)
+        cp_btns.addWidget(self.cp_add_btn)
+        cp_btns.addWidget(self.cp_del_btn)
+        cp_btns.addStretch(1)
+        cp_wrap = QWidget()
+        cp_wrap.setLayout(cp_btns)
+        self.curve_card.add_widget(cp_wrap)
+        body_layout.addWidget(self.curve_card)
+
         body_layout.addStretch(1)
 
         scroll.setWidget(body)
@@ -370,6 +749,10 @@ class AnnotationsDialog(QDialog):
         root.addLayout(footer)
 
         self._update_editor_enabled(None)
+
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
 
     @staticmethod
     def _coord_spin() -> NoWheelDoubleSpinBox:
@@ -398,6 +781,12 @@ class AnnotationsDialog(QDialog):
         self.dialog_visibility_changed.emit(False)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            event.accept()
+            return
         if (
             event.key() == Qt.Key.Key_Delete
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
@@ -451,6 +840,17 @@ class AnnotationsDialog(QDialog):
                 "vline": f"X={item.xy_x:g}",
                 "rect": "四角形",
                 "ellipse": "楕円",
+                "formula": (
+                    f"({item.formula_x}, {item.formula_y})"
+                    if item.formula_mode == "parametric" and (item.formula_x or item.formula_y)
+                    else (
+                        item.formula
+                        if "=" in item.formula
+                        else (f"y={item.formula}" if item.formula else "数式曲線")
+                    )
+                ),
+                "trendline": f"近似 ({item.fit_type})",
+                "curve": "自由曲線",
             }.get(item.kind, item.key)
         if len(text) > 22:
             text = text[:21] + "…"
@@ -516,6 +916,9 @@ class AnnotationsDialog(QDialog):
 
     def _populate_editor_fields(self, ann: AnnotationData) -> None:
         k_idx = self.kind_combo.findData(ann.kind)
+        if k_idx < 0 and ann.kind in _LEGACY_KIND_LABELS:
+            self.kind_combo.addItem(_LEGACY_KIND_LABELS[ann.kind], ann.kind)
+            k_idx = self.kind_combo.findData(ann.kind)
         self.kind_combo.setCurrentIndex(max(k_idx, 0))
         self.coord_seg.set_current(ann.coord_system)
         self.text_vis_check.setChecked(ann.text_visible)
@@ -543,6 +946,173 @@ class AnnotationsDialog(QDialog):
         self.face_color_btn.set_color(ann.box_face_color)
         self.face_alpha_spin.setValue(int(round(max(0.0, min(1.0, float(ann.box_face_alpha))) * 100)))
 
+        # Formula controls
+        f_mode = item_mode = (ann.formula_mode or "explicit")
+        self.formula_mode_seg.set_current(f_mode)
+        self.formula_explicit_widget.setVisible(item_mode != "parametric")
+        self.formula_parametric_widget.setVisible(item_mode == "parametric")
+        self.formula_edit.setText(ann.formula)
+        self.formula_xmin_edit.set_value(ann.x_min)
+        self.formula_xmax_edit.set_value(ann.x_max)
+        self.formula_ymin_edit.set_value(ann.y_min)
+        self.formula_ymax_edit.set_value(ann.y_max)
+        self.formula_x_edit.setText(ann.formula_x)
+        self.formula_y_edit.setText(ann.formula_y)
+        self.formula_tmin_edit.setText(ann.t_min or "0")
+        self.formula_tmax_edit.setText(ann.t_max or "2*pi")
+        self.formula_samples_spin.setValue(max(16, min(2000, int(ann.samples or 300))))
+        ax_idx = self.formula_axis_combo.findData(ann.y_axis_group or "xlPrimary")
+        self.formula_axis_combo.setCurrentIndex(max(ax_idx, 0))
+        self.formula_fill_check.setChecked(bool(ann.box_visible))
+        self.formula_legend_check.setChecked(bool(ann.show_in_legend))
+        self._refresh_formula_status(ann)
+
+        # Trendline controls
+        self.trend_series_combo.clear()
+        if self._chart is not None:
+            for s in self._chart.series:
+                self.trend_series_combo.addItem(s.name, s.key)
+        s_idx = self.trend_series_combo.findData(ann.source_series_key)
+        self.trend_series_combo.setCurrentIndex(max(s_idx, 0))
+        ft_idx = self.trend_type_combo.findData(ann.fit_type)
+        self.trend_type_combo.setCurrentIndex(max(ft_idx, 0))
+        if ann.fit_type == "moving_avg":
+            self.trend_degree_label.setText("区間数")
+            self.trend_degree_spin.setRange(2, 20)
+        else:
+            self.trend_degree_label.setText("次数")
+            self.trend_degree_spin.setRange(2, 6)
+        self.trend_degree_spin.setValue(max(self.trend_degree_spin.minimum(), min(self.trend_degree_spin.maximum(), int(ann.fit_degree or 2))))
+        self.trend_xmin_edit.set_value(ann.x_min)
+        self.trend_xmax_edit.set_value(ann.x_max)
+        self.trend_show_eq_check.setChecked(bool(ann.show_equation))
+        self.trend_show_r2_check.setChecked(bool(ann.show_r2))
+        self.trend_legend_check.setChecked(bool(ann.show_in_legend))
+        self._refresh_trendline_summary(ann)
+
+        # Freeform curve controls
+        cm_idx = self.curve_mode_combo.findData(ann.curve_mode)
+        self.curve_mode_combo.setCurrentIndex(max(cm_idx, 0))
+        self.curve_closed_check.setChecked(bool(ann.box_visible))
+        self.curve_legend_check.setChecked(bool(ann.show_in_legend))
+        self._populate_cp_table(ann)
+
+    def _populate_cp_table(self, ann: AnnotationData) -> None:
+        arrows = normalize_control_point_arrows(
+            len(ann.control_points),
+            ann.control_point_arrows,
+            legacy_end_arrow=bool(ann.arrow_visible),
+        )
+        self.cp_table.setRowCount(len(ann.control_points))
+        for row, pt in enumerate(ann.control_points):
+            px = float(pt[0]) if len(pt) >= 1 else 0.0
+            py = float(pt[1]) if len(pt) >= 2 else 0.0
+            self.cp_table.setItem(row, 0, QTableWidgetItem(f"{px:g}"))
+            self.cp_table.setItem(row, 1, QTableWidgetItem(f"{py:g}"))
+            combo = NoWheelComboBox()
+            for lbl, val in _POINT_ARROW_ITEMS:
+                combo.addItem(lbl, val)
+            cidx = combo.findData(arrows[row])
+            combo.setCurrentIndex(max(cidx, 0))
+            combo.currentIndexChanged.connect(
+                lambda _i=0, r=row, cb=combo: self._on_cp_arrow_changed(
+                    r, str(cb.currentData() or "none")
+                )
+            )
+            self.cp_table.setCellWidget(row, 2, combo)
+
+    def _refresh_formula_status(self, ann: AnnotationData) -> None:
+        if (ann.formula_mode or "explicit") == "parametric":
+            err = validate_parametric_formula(
+                ann.formula_x,
+                ann.formula_y,
+                ann.t_min or "0",
+                ann.t_max or "2*pi",
+            )
+            if err is None:
+                self.formula_error_label.setStyleSheet("color: #059669; font-size: 11px;")
+                self.formula_error_label.setText("数式 OK（媒介変数 x(t), y(t)）")
+            else:
+                self.formula_error_label.setStyleSheet("color: #DC2626; font-size: 11px;")
+                self.formula_error_label.setText(err)
+            return
+        parsed, err = parse_formula_equation(ann.formula)
+        if err is None and parsed is not None:
+            mode_lbl = {
+                "explicit_y": "y = f(x)",
+                "explicit_x": "x = f(y)",
+                "implicit": "陰関数 F(x, y) = 0",
+            }.get(parsed.kind, "y = f(x)")
+            self.formula_error_label.setStyleSheet("color: #059669; font-size: 11px;")
+            self.formula_error_label.setText(f"数式 OK（{mode_lbl}）")
+        else:
+            self.formula_error_label.setStyleSheet("color: #DC2626; font-size: 11px;")
+            self.formula_error_label.setText(err or "数式を入力してください")
+
+    def _compute_trendline_fit(self, ann: AnnotationData):
+        if self._chart is None or not self._chart.series:
+            return None
+        src = next(
+            (s for s in self._chart.series if s.key == ann.source_series_key),
+            self._chart.series[0],
+        )
+        xs_src: list[float] = []
+        ys_src: list[float] = []
+        raw_xs, raw_ys, indices = point_values(self._chart, src)
+        for pos, (raw_x, raw_y) in enumerate(zip(raw_xs, raw_ys)):
+            if raw_y is None:
+                continue
+            try:
+                fy = float(raw_y)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(fy):
+                continue
+            if self._chart.x_mode == "category":
+                fx = float(indices[pos]) if pos < len(indices) else float(pos)
+            elif self._chart.x_mode == "datetime":
+                coord = date_coordinate(raw_x)
+                if coord is None:
+                    continue
+                fx = float(coord)
+            else:
+                if raw_x is None:
+                    continue
+                try:
+                    fx = float(raw_x)
+                except (TypeError, ValueError):
+                    continue
+            if math.isfinite(fx):
+                xs_src.append(fx)
+                ys_src.append(fy)
+        return fit_trendline(
+            xs_src,
+            ys_src,
+            fit_type=ann.fit_type,
+            degree=ann.fit_degree,
+            x_min=ann.x_min,
+            x_max=ann.x_max,
+            samples=ann.samples,
+            is_x_log=(self._chart.x_axis.scale == "log"),
+        )
+
+    def _refresh_trendline_summary(self, ann: AnnotationData) -> None:
+        fit = self._compute_trendline_fit(ann)
+        if fit is None:
+            self.trend_summary_label.setStyleSheet("color: #64748B; font-size: 11px;")
+            self.trend_summary_label.setText("対象系列がありません")
+            self.trend_to_formula_btn.setEnabled(False)
+            return
+        if fit.error is not None:
+            self.trend_summary_label.setStyleSheet("color: #DC2626; font-size: 11px;")
+            self.trend_summary_label.setText(fit.error)
+            self.trend_to_formula_btn.setEnabled(False)
+            return
+        lbl = format_trendline_label(fit, show_equation=True, show_r2=True).replace("\n", "  /  ")
+        self.trend_summary_label.setStyleSheet("color: #059669; font-size: 11px;")
+        self.trend_summary_label.setText(lbl)
+        self.trend_to_formula_btn.setEnabled(bool(fit.python_formula))
+
     def _update_editor_enabled(self, ann: AnnotationData | None) -> None:
         has_item = ann is not None
         self.dup_btn.setEnabled(has_item)
@@ -550,10 +1120,13 @@ class AnnotationsDialog(QDialog):
         self.basic_card.setEnabled(has_item)
         self.pos_card.setEnabled(has_item)
         self.style_card.setEnabled(has_item)
+        self.formula_card.setVisible(ann is not None and ann.kind == "formula")
+        self.trendline_card.setVisible(ann is not None and ann.kind == "trendline")
+        self.curve_card.setVisible(ann is not None and ann.kind == "curve")
         if ann is None:
             return
         kind = ann.kind
-        self.text_pos_row.setVisible(kind in {"text", "callout"})
+        self.text_pos_row.setVisible(kind in {"text", "callout", "formula", "trendline", "curve"})
         self.xy_pos_row.setVisible(kind in {"callout", "hline", "vline", "rect", "ellipse"})
         self.xy_x_label.setVisible(kind != "hline")
         self.xy_x_spin.setVisible(kind != "hline")
@@ -570,6 +1143,7 @@ class AnnotationsDialog(QDialog):
         )
         self.arrow_row.setVisible(kind == "callout")
         self.size_row.setVisible(kind in {"rect", "ellipse"})
+        self.trend_degree_row.setVisible(ann.fit_type in {"poly", "moving_avg"})
 
     def select_annotation(self, key: str) -> None:
         self._selected_key = key
@@ -589,6 +1163,8 @@ class AnnotationsDialog(QDialog):
             self.text_y_spin.setValue(float(ann.text_y))
             self.xy_x_spin.setValue(float(ann.xy_x))
             self.xy_y_spin.setValue(float(ann.xy_y))
+            if ann.kind == "curve":
+                self._populate_cp_table(ann)
         finally:
             self._syncing = prev
         self.refresh_list_labels()
@@ -711,6 +1287,95 @@ class AnnotationsDialog(QDialog):
                 box_edge_alpha=0.85,
                 line_width=1.2,
             )
+        elif kind == "formula":
+            ann = AnnotationData(
+                key=key,
+                kind="formula",
+                coord_system="data",
+                text="",
+                text_visible=False,
+                text_x=cx,
+                text_y=cy,
+                formula=f"{cy:g}",
+                formula_mode="explicit",
+                samples=300,
+                arrow_visible=False,
+                text_color="#dc2626",
+                arrow_color="#dc2626",
+                font_size=9.5,
+                box_visible=False,
+                box_face_color="#fee2e2",
+                box_face_alpha=0.25,
+                box_edge_alpha=0.95,
+                line_style="solid",
+                line_width=1.6,
+                y_axis_group="xlPrimary",
+                show_in_legend=True,
+            )
+        elif kind == "trendline":
+            first_key = self._chart.series[0].key if self._chart.series else ""
+            tx = cx if x_log else cx + sx * 0.1
+            ty = cy if y_log else cy + sy * 0.25
+            ann = AnnotationData(
+                key=key,
+                kind="trendline",
+                coord_system="data",
+                text="",
+                text_visible=True,
+                text_x=tx,
+                text_y=ty,
+                source_series_key=first_key,
+                fit_type="linear",
+                fit_degree=2,
+                show_equation=True,
+                show_r2=True,
+                samples=300,
+                arrow_visible=False,
+                text_color="#1d4ed8",
+                arrow_color="#2563eb",
+                font_size=9.0,
+                box_visible=False,
+                box_edge_alpha=0.92,
+                line_style="dashed",
+                line_width=1.5,
+                show_in_legend=True,
+            )
+        elif kind == "curve":
+            if x_log:
+                x_lims = self._limits_provider("x_primary") if self._limits_provider else None
+                lo_x = max(float(x_lims[0]) if x_lims else cx * 0.5, 1e-6)
+                hi_x = max(float(x_lims[1]) if x_lims else cx * 2.0, lo_x * 2.0)
+                ratio = (hi_x / lo_x) ** 0.2
+                xs_pts = [lo_x * (ratio ** k) for k in (1, 2, 3, 4)]
+            else:
+                xs_pts = [cx - sx * 0.30, cx - sx * 0.10, cx + sx * 0.10, cx + sx * 0.30]
+            if y_log:
+                ys_pts = [cy * 0.85, cy * 1.15, cy * 0.90, cy * 1.18]
+            else:
+                ys_pts = [cy - sy * 0.15, cy + sy * 0.18, cy - sy * 0.12, cy + sy * 0.16]
+            ann = AnnotationData(
+                key=key,
+                kind="curve",
+                coord_system="data",
+                text="",
+                text_visible=False,
+                text_x=xs_pts[-1],
+                text_y=ys_pts[-1],
+                control_points=[[float(px), float(py)] for px, py in zip(xs_pts, ys_pts)],
+                control_point_arrows=["none"] * len(xs_pts),
+                curve_mode="spline",
+                arrow_visible=False,
+                text_color="#0f172a",
+                arrow_color="#059669",
+                font_size=9.0,
+                box_visible=False,
+                box_face_color="#d1fae5",
+                box_face_alpha=0.25,
+                box_edge_alpha=0.95,
+                line_style="solid",
+                line_width=1.6,
+                show_in_legend=False,
+            )
         else:  # ellipse
             w = sx if x_log else max(sx * 0.26, 1e-3)
             h = sy if y_log else max(sy * 0.26, 1e-3)
@@ -805,6 +1470,27 @@ class AnnotationsDialog(QDialog):
             font_family=ann.font_family,
             line_style=ann.line_style,
             line_width=ann.line_width,
+            formula=ann.formula,
+            formula_mode=ann.formula_mode,
+            formula_x=ann.formula_x,
+            formula_y=ann.formula_y,
+            x_min=ann.x_min,
+            x_max=ann.x_max,
+            y_min=ann.y_min,
+            y_max=ann.y_max,
+            t_min=ann.t_min,
+            t_max=ann.t_max,
+            samples=ann.samples,
+            source_series_key=ann.source_series_key,
+            fit_type=ann.fit_type,
+            fit_degree=ann.fit_degree,
+            show_equation=ann.show_equation,
+            show_r2=ann.show_r2,
+            control_points=deepcopy(ann.control_points),
+            control_point_arrows=list(ann.control_point_arrows),
+            curve_mode=ann.curve_mode,
+            y_axis_group=ann.y_axis_group,
+            show_in_legend=ann.show_in_legend,
         )
         self._chart.annotations.append(copy_ann)
         self._selected_key = copy_ann.key
@@ -875,6 +1561,15 @@ class AnnotationsDialog(QDialog):
         ann.xy_y = self._convert_scalar(ann.xy_y, y_lims, to_axes=to_axes, is_log=y_log)
         ann.text_x = self._convert_scalar(ann.text_x, x_lims, to_axes=to_axes, is_log=x_log)
         ann.text_y = self._convert_scalar(ann.text_y, y_lims, to_axes=to_axes, is_log=y_log)
+        if ann.control_points:
+            ann.control_points = [
+                [
+                    self._convert_scalar(float(pt[0]), x_lims, to_axes=to_axes, is_log=x_log),
+                    self._convert_scalar(float(pt[1]), y_lims, to_axes=to_axes, is_log=y_log),
+                ]
+                for pt in ann.control_points
+                if len(pt) >= 2
+            ]
         if x_lims is not None and not x_log and x_lims[1] != x_lims[0]:
             span_x = abs(x_lims[1] - x_lims[0])
             ann.width = max((ann.width / span_x) if to_axes else (ann.width * span_x), 1e-4)
@@ -968,4 +1663,241 @@ class AnnotationsDialog(QDialog):
         ann.box_visible = self.box_vis_check.isChecked()
         ann.box_face_color = self.face_color_btn.color()
         ann.box_face_alpha = float(self.face_alpha_spin.value()) / 100.0
+        if ann.kind in {"formula", "curve"} and ann.box_visible and ann.box_face_alpha <= 0.0:
+            ann.box_face_alpha = 0.25
+        prev = self._syncing
+        self._syncing = True
+        try:
+            self.face_alpha_spin.setValue(int(round(max(0.0, min(1.0, float(ann.box_face_alpha))) * 100)))
+            if ann.kind == "formula":
+                self.formula_fill_check.setChecked(bool(ann.box_visible))
+            elif ann.kind == "curve":
+                self.curve_closed_check.setChecked(bool(ann.box_visible))
+        finally:
+            self._syncing = prev
         self.chart_edited.emit("注釈・図形の線・枠・塗りを変更")
+
+    def _on_formula_mode_changed(self, mode: str) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        resolved = "parametric" if mode == "parametric" else "explicit"
+        if ann.formula_mode == resolved:
+            return
+        ann.formula_mode = resolved  # type: ignore[assignment]
+        if resolved == "parametric" and not ann.formula_x.strip() and not ann.formula_y.strip():
+            cx, cy, sx, sy, x_log, y_log = self._plot_center_and_span()
+            if x_log:
+                rx = max(abs(cx) * 0.35, 1e-3)
+            else:
+                rx = max(sx * 0.25, 1e-3)
+            if y_log:
+                ry = max(abs(cy) * 0.35, 1e-3)
+            else:
+                ry = max(sy * 0.25, 1e-3)
+            ann.formula_x = f"{cx:g} + {rx:g}*cos(t)"
+            ann.formula_y = f"{cy:g} + {ry:g}*sin(t)"
+            ann.t_min = "0"
+            ann.t_max = "2*pi"
+        self._syncing = True
+        try:
+            self.formula_explicit_widget.setVisible(resolved != "parametric")
+            self.formula_parametric_widget.setVisible(resolved == "parametric")
+            self.formula_x_edit.setText(ann.formula_x)
+            self.formula_y_edit.setText(ann.formula_y)
+            self.formula_tmin_edit.setText(ann.t_min or "0")
+            self.formula_tmax_edit.setText(ann.t_max or "2*pi")
+        finally:
+            self._syncing = False
+        self._refresh_formula_status(ann)
+        self.refresh_list_labels()
+        self.chart_edited.emit("数式曲線の形式を変更")
+
+    def _on_formula_changed(self) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        ann.formula = self.formula_edit.text().strip()
+        ann.formula_x = self.formula_x_edit.text().strip()
+        ann.formula_y = self.formula_y_edit.text().strip()
+        ann.x_min = self.formula_xmin_edit.parsed_value()
+        ann.x_max = self.formula_xmax_edit.parsed_value()
+        ann.y_min = self.formula_ymin_edit.parsed_value()
+        ann.y_max = self.formula_ymax_edit.parsed_value()
+        ann.t_min = self.formula_tmin_edit.text().strip() or "0"
+        ann.t_max = self.formula_tmax_edit.text().strip() or "2*pi"
+        ann.samples = int(self.formula_samples_spin.value())
+        ann.y_axis_group = str(self.formula_axis_combo.currentData() or "xlPrimary")
+        ann.show_in_legend = self.formula_legend_check.isChecked()
+        ann.box_visible = self.formula_fill_check.isChecked()
+        if ann.box_visible and ann.box_face_alpha <= 0.0:
+            ann.box_face_alpha = 0.25
+        prev = self._syncing
+        self._syncing = True
+        try:
+            self.box_vis_check.setChecked(bool(ann.box_visible))
+            self.face_alpha_spin.setValue(int(round(max(0.0, min(1.0, float(ann.box_face_alpha))) * 100)))
+        finally:
+            self._syncing = prev
+        self._refresh_formula_status(ann)
+        self.refresh_list_labels()
+        self.chart_edited.emit("数式曲線を変更")
+
+    def _on_trendline_changed(self) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        ann.source_series_key = str(self.trend_series_combo.currentData() or "")
+        new_fit = str(self.trend_type_combo.currentData() or "linear")
+        ann.fit_type = new_fit  # type: ignore[assignment]
+        self._syncing = True
+        try:
+            if new_fit == "moving_avg":
+                self.trend_degree_label.setText("区間数")
+                self.trend_degree_spin.setRange(2, 20)
+            else:
+                self.trend_degree_label.setText("次数")
+                self.trend_degree_spin.setRange(2, 6)
+            self.trend_degree_row.setVisible(new_fit in {"poly", "moving_avg"})
+        finally:
+            self._syncing = False
+        ann.fit_degree = int(self.trend_degree_spin.value())
+        ann.x_min = self.trend_xmin_edit.parsed_value()
+        ann.x_max = self.trend_xmax_edit.parsed_value()
+        ann.show_equation = self.trend_show_eq_check.isChecked()
+        ann.show_r2 = self.trend_show_r2_check.isChecked()
+        ann.show_in_legend = self.trend_legend_check.isChecked()
+        self._refresh_trendline_summary(ann)
+        self.refresh_list_labels()
+        self.chart_edited.emit("近似曲線を変更")
+
+    def _on_convert_trendline_to_formula(self) -> None:
+        ann = self._selected_annotation()
+        if self._chart is None or ann is None or ann.kind != "trendline":
+            return
+        fit = self._compute_trendline_fit(ann)
+        if fit is None or fit.error is not None or not fit.python_formula:
+            return
+        src = next(
+            (s for s in self._chart.series if s.key == ann.source_series_key),
+            self._chart.series[0] if self._chart.series else None,
+        )
+        ann.kind = "formula"
+        ann.formula_mode = "explicit"
+        ann.formula = fit.python_formula
+        ann.y_axis_group = src.axis_group if src is not None else "xlPrimary"
+        self.populate(self._chart, ann.key)
+        self.chart_edited.emit("近似曲線を数式曲線へ変換")
+
+    def _on_curve_changed(self) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        ann.curve_mode = str(self.curve_mode_combo.currentData() or "spline")  # type: ignore[assignment]
+        ann.box_visible = self.curve_closed_check.isChecked()
+        ann.show_in_legend = self.curve_legend_check.isChecked()
+        self.chart_edited.emit("自由曲線の設定を変更")
+
+    def _on_cp_arrow_changed(self, row: int, mode: str) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None or not (0 <= row < len(ann.control_points)):
+            return
+        arrows = normalize_control_point_arrows(
+            len(ann.control_points),
+            ann.control_point_arrows,
+            legacy_end_arrow=bool(ann.arrow_visible),
+        )
+        arrows[row] = mode if mode in {"none", "forward", "backward", "both"} else "none"
+        ann.control_point_arrows = arrows  # type: ignore[assignment]
+        ann.arrow_visible = False
+        self.chart_edited.emit("自由曲線の矢印を変更")
+
+    def _on_cp_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._syncing:
+            return
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        row = item.row()
+        col = item.column()
+        if not (0 <= row < len(ann.control_points) and col in (0, 1)):
+            return
+        try:
+            val = float(item.text().strip())
+        except ValueError:
+            self._syncing = True
+            try:
+                item.setText(f"{float(ann.control_points[row][col]):g}")
+            finally:
+                self._syncing = False
+            return
+        if not math.isfinite(val):
+            return
+        ann.control_points[row][col] = val
+        self.chart_edited.emit("自由曲線の制御点を変更")
+
+    def _on_cp_add_clicked(self) -> None:
+        ann = self._selected_annotation()
+        if ann is None:
+            return
+        if len(ann.control_points) >= 2:
+            p_prev = ann.control_points[-2]
+            p_last = ann.control_points[-1]
+            new_pt = [
+                float(p_last[0]) + (float(p_last[0]) - float(p_prev[0])) * 0.5,
+                float(p_last[1]) + (float(p_last[1]) - float(p_prev[1])) * 0.5,
+            ]
+        elif len(ann.control_points) == 1:
+            p0 = ann.control_points[0]
+            new_pt = [float(p0[0]) + 0.1, float(p0[1]) + 0.1]
+        else:
+            cx, cy, _sx, _sy, _xl, _yl = self._plot_center_and_span()
+            new_pt = [cx, cy]
+        arrows = normalize_control_point_arrows(
+            len(ann.control_points),
+            ann.control_point_arrows,
+            legacy_end_arrow=bool(ann.arrow_visible),
+        )
+        ann.control_points.append(new_pt)
+        arrows.append("none")
+        ann.control_point_arrows = arrows  # type: ignore[assignment]
+        ann.arrow_visible = False
+        self._syncing = True
+        try:
+            self._populate_cp_table(ann)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("自由曲線の制御点を追加")
+
+    def _on_cp_delete_clicked(self) -> None:
+        ann = self._selected_annotation()
+        if ann is None or len(ann.control_points) <= 2:
+            return
+        row = self.cp_table.currentRow()
+        if not (0 <= row < len(ann.control_points)):
+            row = len(ann.control_points) - 1
+        arrows = normalize_control_point_arrows(
+            len(ann.control_points),
+            ann.control_point_arrows,
+            legacy_end_arrow=bool(ann.arrow_visible),
+        )
+        ann.control_points.pop(row)
+        arrows.pop(row)
+        ann.control_point_arrows = arrows  # type: ignore[assignment]
+        ann.arrow_visible = False
+        self._syncing = True
+        try:
+            self._populate_cp_table(ann)
+        finally:
+            self._syncing = False
+        self.chart_edited.emit("自由曲線の制御点を削除")

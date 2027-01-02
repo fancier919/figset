@@ -66,6 +66,13 @@ _CONNECTION_STYLES: tuple[tuple[str, str], ...] = (
     ("一点鎖線", "dashdot"),
 )
 
+_POINT_ARROW_ITEMS: tuple[tuple[str, str], ...] = (
+    ("なし", "none"),
+    ("→ 順", "forward"),
+    ("← 逆", "backward"),
+    ("↔ 両", "both"),
+)
+
 
 class DataPointsDialog(QDialog):
     """Floating tool window aligned over the right sidebar so the chart stays visible."""
@@ -351,6 +358,30 @@ class DataPointsDialog(QDialog):
         self.bar_point_card.add_widget(bar_pt_hint)
         bottom_layout.addWidget(self.bar_point_card)
 
+        # Per-point directional arrows card for line/scatter series
+        self.point_arrow_card = SectionCard(
+            "選択点の矢印（線・散布図）",
+            collapsible=True,
+            collapsed=True,
+        )
+        self.point_arrow_combo = NoWheelComboBox()
+        for label, mode in _POINT_ARROW_ITEMS:
+            self.point_arrow_combo.addItem(label, mode)
+        self.point_arrow_apply_btn = QPushButton("選択点に適用")
+        self.point_arrow_apply_btn.setObjectName("subtleChip")
+        self.point_arrow_apply_btn.clicked.connect(self._on_apply_point_arrow)
+        self.point_arrow_clear_btn = QPushButton("全解除")
+        self.point_arrow_clear_btn.setObjectName("subtleChip")
+        self.point_arrow_clear_btn.clicked.connect(self._on_clear_point_arrows)
+        self.point_arrow_card.add_row(
+            "向き",
+            self.point_arrow_combo,
+            self.point_arrow_apply_btn,
+            self.point_arrow_clear_btn,
+            label_width=44,
+        )
+        bottom_layout.addWidget(self.point_arrow_card)
+
         # Canvas interaction & gap connection options (collapsed by default for table room)
         self.opt_card = SectionCard("図上操作・欠損点の接続", collapsible=True, collapsed=True)
         self.pick_mode_check = QCheckBox("図上クリックで点を選択")
@@ -480,10 +511,14 @@ class DataPointsDialog(QDialog):
             has_bar_series = any(
                 effective_render_kind(chart, s) in {"column", "bar"} for s in chart.series
             )
+            has_line_scatter = any(
+                effective_render_kind(chart, s) in {"line", "scatter"} for s in chart.series
+            )
             self.compact_categories_btn.setVisible(is_category)
             self.cat_group_card.setVisible(is_category)
             self.cat_label_card.setVisible(is_category)
             self.bar_point_card.setVisible(has_bar_series)
+            self.point_arrow_card.setVisible(has_line_scatter)
             self.search_edit.setPlaceholderText(
                 "カテゴリ・値で絞り込み" if is_category else "X値・状態で絞り込み"
             )
@@ -571,8 +606,8 @@ class DataPointsDialog(QDialog):
         return self._series_colors.get(series.key, series.color or "#64748b")
 
     def _populate_series(self, chart: ChartModel, selected: set[str]) -> None:
-        self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(["表示", "#", "X", "Y", "状態"])
+        self.table.setColumnCount(6)
+        self.table.setHorizontalHeaderLabels(["表示", "#", "X", "Y", "矢印", "状態"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         series = next((s for s in chart.series if s.key == self._series_key), None)
         if series is None:
@@ -584,9 +619,23 @@ class DataPointsDialog(QDialog):
             y_val = series.y_values[row]
             y_text = f"{y_val:g}" if math.isfinite(y_val) else "空白"
             status_text = point_status(chart, series, row)
-            values = ["", str(row + 1), str(series.x_values[row]), y_text, status_text]
+            values = ["", str(row + 1), str(series.x_values[row]), y_text, "", status_text]
             for col, text in enumerate(values):
                 self._cells[(row, col)] = (series, row)
+                if col == 4:
+                    combo = NoWheelComboBox()
+                    for lbl, mode in _POINT_ARROW_ITEMS:
+                        combo.addItem(lbl, mode)
+                    cur_mode = series.point_arrows.get(point_id, "none")
+                    cidx = combo.findData(cur_mode)
+                    combo.setCurrentIndex(max(cidx, 0))
+                    combo.currentIndexChanged.connect(
+                        lambda _i=0, sk=series.key, pid=point_id, cb=combo: self._on_series_point_arrow_changed(
+                            sk, pid, str(cb.currentData() or "none")
+                        )
+                    )
+                    self.table.setCellWidget(row, 4, combo)
+                    continue
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setToolTip(text)
@@ -600,7 +649,7 @@ class DataPointsDialog(QDialog):
                 self.table.setItem(row, col, item)
                 if point_id in selected:
                     item.setSelected(True)
-        for col, width in enumerate((44, 42, 110, 92, 110)):
+        for col, width in enumerate((44, 38, 96, 84, 78, 96)):
             self.table.setColumnWidth(col, width)
 
     def _populate_categories(self, chart: ChartModel, selected: set[str]) -> None:
@@ -1219,3 +1268,43 @@ class DataPointsDialog(QDialog):
         self._chart.data.category_group_divider_visible = self.cat_group_divider_check.isChecked()
         self._chart.data.category_group_label_pad = float(self.cat_group_pad_spin.value())
         self.chart_edited.emit("カテゴリグループ設定を変更")
+
+    def _on_series_point_arrow_changed(self, series_key: str, point_id: str, mode: str) -> None:
+        if self._syncing or self._chart is None:
+            return
+        series = next((s for s in self._chart.series if s.key == series_key), None)
+        if series is None:
+            return
+        if mode in {"forward", "backward", "both"}:
+            series.point_arrows[point_id] = mode  # type: ignore[assignment]
+        else:
+            series.point_arrows.pop(point_id, None)
+        self.chart_edited.emit("データ点の矢印を変更")
+
+    def _on_apply_point_arrow(self) -> None:
+        if self._syncing or self._chart is None:
+            return
+        ids = self.selected_ids()
+        if not ids:
+            return
+        mode = str(self.point_arrow_combo.currentData() or "none")
+        changed = False
+        for series in self._chart.series:
+            if effective_render_kind(self._chart, series) not in {"line", "scatter"}:
+                continue
+            for pid in ids:
+                if pid in series.point_ids:
+                    if mode in {"forward", "backward", "both"}:
+                        series.point_arrows[pid] = mode  # type: ignore[assignment]
+                    else:
+                        series.point_arrows.pop(pid, None)
+                    changed = True
+        if changed:
+            self.chart_edited.emit("選択データ点の矢印を変更")
+
+    def _on_clear_point_arrows(self) -> None:
+        if self._chart is None:
+            return
+        for series in self._chart.series:
+            series.point_arrows.clear()
+        self.chart_edited.emit("データ点の矢印を全解除")
